@@ -1,12 +1,14 @@
 """spg-api: payment service, PayNow, refunds, reviews, receipts, webhooks and the audit log.
 
-Follows the Technical Documentation sections 4.6, 8 and 9:
+Follows the Technical Documentation: state machine (6.7), sequences (6.9), security design (6.11), fraud
+engine (6.12), API (6.13) and secure payment design (7):
   * POST /v1/payments                 merchant creates a payment (API key + HMAC + Idempotency-Key)
   * POST /v1/payments/{id}/card       tokenised card -> bank HOLD -> fraud score -> capture / step-up / held / block
   * POST /v1/payments/{id}/stepup     second factor for a step-up payment
   * POST /v1/paynow/{id}/qr           SGQR / EMVCo PayNow QR
   * POST /v1/paynow/callback          HMAC-signed callback from the mock banking app
-  * POST /v1/reviews/{id}/decision    fraud analyst approve (capture) / reject (release)
+  * POST /v1/auth/login, /v1/auth/mfa analyst sign-in: Argon2id password, then TOTP (api/staff.py)
+  * POST /v1/reviews/{id}/decision    fraud analyst approve (capture) / reject (release); needs that sign-in
   * POST /v1/refunds                  reverse transfer (merchant-signed, idempotent)
   * GET  /v1/payments/{id}            server-confirmed status (merchant-signed)
   * outbound webhooks                 Ed25519-signed events to the merchant
@@ -19,25 +21,30 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 
 import httpx
 import segno
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from api import fraud
+from api import fraud, staff
 from common import bank_reply, config, emvqr
 from common.crypto import (b64, canonical, ed25519_sign, ed25519_verify, hmac_ok, hmac_sha256, sha256_hex,
                            unb64)
+from common.headers import add_security_headers
+
+log = logging.getLogger("spg-api")
 
 config.ensure_keys()
 SESSION_KEY = config.secret("session_key")
@@ -60,8 +67,42 @@ QR_MINUTES = 10
 SIGNATURE_WINDOW = 300
 OTP_TRIES = 3
 
-app = FastAPI(title="spg-api", description="SPG prototype payment API (see Technical Documentation Section 9)")
+# How long a payment may sit in a state before the sweeper acts on it (tech doc 6.7: step-up code 5 minutes).
+# 'authorised' is only ever a moment long: a payment still there after two minutes was interrupted.
+STATE_SECONDS = {"authorised": 120, "requires_action": 300, "held": config.HELD_REVIEW_HOURS * 3600}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Runs the sweeper in the background while the service is up."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(config.SWEEP_SECONDS):
+            try:
+                sweep_once()
+            except Exception:   # a failed sweep must never take the service down; the next one retries
+                log.exception("sweeper failed")
+
+    threading.Thread(target=loop, name="sweeper", daemon=True).start()
+    yield
+    stop.set()
+
+
+app = FastAPI(title="spg-api", lifespan=lifespan,
+              description="SPG prototype payment API (see Technical Documentation Sections 6.13 and 7)")
 app.mount("/static", StaticFiles(directory=config.WEB), name="static")
+# The checkout page may frame only the vault; nothing may frame our pages.
+add_security_headers(app, f"frame-ancestors 'none'; frame-src {config.VAULT_ORIGIN}; base-uri 'none'; object-src 'none'")
+
+
+def demo_only() -> None:
+    """Routes that exist only for the demo answer 404 when SPG_DEMO_MODE=0."""
+    if not config.DEMO_MODE:
+        raise HTTPException(404, "Not found")
+
+
+DEMO = {"dependencies": [Depends(demo_only)], "include_in_schema": config.DEMO_MODE}
 
 
 # ================================================================== database
@@ -81,6 +122,7 @@ with closing(db()) as _c:
         otp_hash TEXT, otp_tries INTEGER, idempotency_key TEXT, return_url TEXT,
         version INTEGER, integrity_mac TEXT, created_at REAL, expires_at REAL,
         trace TEXT, receipt TEXT, receipt_sig TEXT,
+        state_deadline REAL,
         UNIQUE (merchant_id, idempotency_key));
     CREATE TABLE IF NOT EXISTS refund (
         id TEXT PRIMARY KEY, payment_id TEXT, merchant_id TEXT, amount_cents INTEGER, ledger_txn TEXT,
@@ -91,6 +133,9 @@ with closing(db()) as _c:
         seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, actor TEXT, action TEXT, data TEXT,
         prev_hash TEXT, hash TEXT);
     """)
+    # A data/ folder made by an earlier version has no state_deadline column: add it instead of failing.
+    if "state_deadline" not in [r[1] for r in _c.execute("PRAGMA table_info(payment)")]:
+        _c.execute("ALTER TABLE payment ADD COLUMN state_deadline REAL")
     _c.commit()
 
 
@@ -128,6 +173,11 @@ def verify_chain(c: sqlite3.Connection) -> dict:
     return {"ok": True, "entries": len(rows), "first_broken_seq": None}
 
 
+# Back-office sign-in (Argon2id + TOTP, sessions, lockout). Its events go into the same audit chain.
+staff_router, require_analyst, current_staff = staff.setup(db, audit)
+app.include_router(staff_router)
+
+
 # ================================================================== payment checksum + state machine
 MAC_FIELDS = ("id", "merchant_id", "amount_cents", "currency", "method", "status", "payer_account", "hold_id",
               "capture_txn", "refunded_cents", "version")
@@ -153,7 +203,7 @@ def load(c: sqlite3.Connection, pid: str) -> dict:
     return p
 
 
-# Tech doc 4.6 / 8.3. Statuses are lowercase as in the PAYMENT.status enum.
+# Tech doc 6.7 (the prototype splits SUCCEEDED into captured -> settled and has no UNKNOWN state yet).
 ALLOWED = {
     "created": {"authorised", "declined", "expired"},
     "authorised": {"captured", "requires_action", "held", "blocked"},
@@ -170,6 +220,8 @@ def save(c: sqlite3.Connection, p: dict, status: str | None = None, actor: str =
         if status not in ALLOWED.get(p["status"], set()):
             raise HTTPException(409, f"Illegal state change {p['status']} -> {status}")
         fields["status"] = status
+        # when the sweeper may step in if nothing else has moved this payment on (None = never)
+        fields["state_deadline"] = time.time() + STATE_SECONDS[status] if status in STATE_SECONDS else None
     p.update(fields, version=p["version"] + 1)
     p["integrity_mac"] = payment_mac(p)
     cols = [*fields, "version", "integrity_mac"]
@@ -275,6 +327,45 @@ def release(pid: str, status: str, reason: str, actor: str = "system") -> dict:
     return p
 
 
+def sweep_once() -> list[str]:
+    """Free the funds of payments that stopped moving, so no payer's money stays reserved for ever.
+
+      requires_action past its 5-minute code window ........ blocked (hold released)
+      held past the analyst review window .................. expired (hold released)
+      authorised for over 2 minutes (interrupted request) .. blocked (hold released)
+      created and past its checkout expiry ................. expired
+
+    If the bank will not confirm a release (for example the hold was already captured and the reply was lost),
+    the payment is left as it is, an audit entry is written and the sweeper tries again in 5 minutes. That
+    case needs the UNKNOWN state and reconciliation from the tech doc, which the prototype does not have yet.
+    Returns the ids it changed."""
+    now = time.time()
+    done: list[str] = []
+    with closing(db()) as c:
+        stale = c.execute("SELECT id, status FROM payment WHERE status IN ('authorised','requires_action','held') "
+                          "AND state_deadline IS NOT NULL AND state_deadline < ?", (now,)).fetchall()
+        lapsed = c.execute("SELECT id FROM payment WHERE status='created' AND expires_at < ?", (now,)).fetchall()
+    outcome = {"authorised": ("blocked", "interrupted"), "requires_action": ("blocked", "stepup_expired"),
+               "held": ("expired", "review_timeout")}
+    for r in stale:
+        status, reason = outcome[r["status"]]
+        try:
+            release(r["id"], status, reason, "sweeper")
+            done.append(r["id"])
+        except HTTPException as e:
+            with closing(db()) as c, c:
+                c.execute("UPDATE payment SET state_deadline=? WHERE id=?", (now + 300, r["id"]))
+                audit(c, "sweeper", "sweeper.release_failed", {"payment_id": r["id"], "detail": str(e.detail)})
+    for r in lapsed:
+        try:
+            with closing(db()) as c, c:
+                save(c, load(c, r["id"]), "expired", "sweeper", decline_reason="session_expired")
+            done.append(r["id"])
+        except HTTPException:
+            pass
+    return done
+
+
 def after_hold(pid: str, reply: dict | None, extra_trace: list[str]) -> dict:
     """Shared by card and PayNow: check the bank's hold reply, score, then act on the band."""
     with closing(db()) as c, c:
@@ -289,8 +380,9 @@ def after_hold(pid: str, reply: dict | None, extra_trace: list[str]) -> dict:
             save(c, p, "declined", payer_account=reply["account_id"], decline_reason=reply["reason"])
             out = {"status": "declined", "reason": reply["reason"]}
         else:
+            # Every earlier attempt counts, declined ones too: a run of declines is what card testing looks like.
             recent = c.execute("SELECT COUNT(*) FROM payment WHERE payer_account=? AND id!=? AND created_at>? "
-                               "AND status NOT IN ('created','declined')",
+                               "AND status!='created'",
                                (reply["account_id"], pid, time.time() - fraud.VELOCITY_WINDOW)).fetchone()[0]
             first = not c.execute("SELECT 1 FROM payment WHERE payer_account=? AND status IN ('settled','refunded')",
                                   (reply["account_id"],)).fetchone()
@@ -390,23 +482,38 @@ async def create_payment(request: Request):
     if not body.methods or not set(body.methods) <= {"card", "paynow_qr"}:
         raise HTTPException(400, "methods must be card and/or paynow_qr")
 
-    with closing(db()) as c, c:
+    def replay(old: sqlite3.Row) -> JSONResponse:
+        """Same key again: the original payment, never a second one. A different request is a client bug."""
+        if (old["amount_cents"], old["order_ref"]) != (body.amount_cents, body.order_reference):
+            raise HTTPException(409, "idempotency_conflict: this Idempotency-Key was used with a different request")
+        return JSONResponse(session_out(dict(old)) | {"replayed": True}, status_code=200)
+
+    with closing(db()) as c:
         old = c.execute("SELECT * FROM payment WHERE merchant_id=? AND idempotency_key=?", (merchant["id"], idem)).fetchone()
-        if old:   # same request twice: the original result, never a second payment
-            return JSONResponse(session_out(dict(old)) | {"replayed": True}, status_code=200)
-        now = time.time()
-        p = {"id": "pi_" + secrets.token_hex(6), "merchant_id": merchant["id"], "order_ref": body.order_reference,
-             "amount_cents": body.amount_cents, "currency": "SGD", "methods": json.dumps(body.methods), "method": None,
-             "status": "created", "card_token": None, "last4": None, "brand": None, "card_fingerprint": None,
-             "payer_account": None, "hold_id": None, "capture_txn": None, "refunded_cents": 0,
-             "risk_score": None, "risk_band": None, "risk_reasons": None, "decline_reason": None,
-             "otp_hash": None, "otp_tries": 0, "idempotency_key": idem, "return_url": body.return_url,
-             "version": 1, "created_at": now, "expires_at": now + SESSION_MINUTES * 60,
-             "trace": json.dumps(["Merchant request verified: API key + HMAC-SHA256 signature + timestamp window"]),
-             "receipt": None, "receipt_sig": None}
-        p["integrity_mac"] = payment_mac(p)
-        c.execute(f"INSERT INTO payment ({','.join(p)}) VALUES ({','.join('?' * len(p))})", list(p.values()))
-        audit(c, f"merchant:{merchant['id']}", "payment.created", {"payment_id": p["id"], "amount_cents": p["amount_cents"]})
+    if old:
+        return replay(old)
+    now = time.time()
+    p = {"id": "pi_" + secrets.token_hex(6), "merchant_id": merchant["id"], "order_ref": body.order_reference,
+         "amount_cents": body.amount_cents, "currency": "SGD", "methods": json.dumps(body.methods), "method": None,
+         "status": "created", "card_token": None, "last4": None, "brand": None, "card_fingerprint": None,
+         "payer_account": None, "hold_id": None, "capture_txn": None, "refunded_cents": 0,
+         "risk_score": None, "risk_band": None, "risk_reasons": None, "decline_reason": None,
+         "otp_hash": None, "otp_tries": 0, "idempotency_key": idem, "return_url": body.return_url,
+         "version": 1, "created_at": now, "expires_at": now + SESSION_MINUTES * 60,
+         "trace": json.dumps(["Merchant request verified: API key + HMAC-SHA256 signature + timestamp window"]),
+         "receipt": None, "receipt_sig": None}
+    p["integrity_mac"] = payment_mac(p)
+    try:
+        with closing(db()) as c, c:
+            c.execute(f"INSERT INTO payment ({','.join(p)}) VALUES ({','.join('?' * len(p))})", list(p.values()))
+            audit(c, f"merchant:{merchant['id']}", "payment.created", {"payment_id": p["id"], "amount_cents": p["amount_cents"]})
+    except sqlite3.IntegrityError:
+        # two requests with the same key arrived together and the other one won: answer with its payment
+        with closing(db()) as c:
+            old = c.execute("SELECT * FROM payment WHERE merchant_id=? AND idempotency_key=?", (merchant["id"], idem)).fetchone()
+        if not old:
+            raise
+        return replay(old)
     return session_out(p)
 
 
@@ -437,11 +544,23 @@ async def create_refund(request: Request):
     return await run_in_threadpool(do_refund, merchant, idem, body)
 
 
+def replay_refund(old: sqlite3.Row, body: RefundIn) -> dict:
+    """A repeat of an earlier refund request returns that refund; the same key on another request is refused."""
+    if (old["payment_id"], old["amount_cents"]) != (body.payment_id, body.amount_cents):
+        raise HTTPException(409, "idempotency_conflict: this Idempotency-Key was used with a different request")
+    if old["ledger_txn"] is None:   # the first request is still talking to the bank
+        raise HTTPException(409, "request_in_progress: the first request with this key is still running; retry shortly")
+    return {"refund_id": old["id"], "status": "refunded", "ledger_txn": old["ledger_txn"], "replayed": True}
+
+
 def do_refund(merchant: dict, idem: str, body: RefundIn) -> dict:
+    def existing() -> sqlite3.Row | None:
+        with closing(db()) as c:
+            return c.execute("SELECT * FROM refund WHERE merchant_id=? AND idempotency_key=?", (merchant["id"], idem)).fetchone()
+
+    if (old := existing()):
+        return replay_refund(old, body)
     with closing(db()) as c:
-        old = c.execute("SELECT * FROM refund WHERE merchant_id=? AND idempotency_key=?", (merchant["id"], idem)).fetchone()
-        if old:
-            return {"refund_id": old["id"], "status": "refunded", "ledger_txn": old["ledger_txn"], "replayed": True}
         p = load(c, body.payment_id)
     if p["merchant_id"] != merchant["id"]:
         raise HTTPException(404, "payment not found")
@@ -450,17 +569,30 @@ def do_refund(merchant: dict, idem: str, body: RefundIn) -> dict:
     if not 0 < body.amount_cents <= p["amount_cents"] - p["refunded_cents"]:
         raise HTTPException(400, "Refund must be more than 0 and no more than the amount not yet refunded")
 
+    # Reserve the Idempotency-Key BEFORE any money moves. Of two simultaneous requests with the same key only
+    # one can insert this row; the other is turned away here and never reaches the bank.
+    rid = "rf_" + secrets.token_hex(6)
+    try:
+        with closing(db()) as c, c:
+            c.execute("INSERT INTO refund VALUES (?,?,?,?,?,?,?)",
+                      (rid, p["id"], merchant["id"], body.amount_cents, None, idem, time.time()))
+    except sqlite3.IntegrityError:
+        if (old := existing()):
+            return replay_refund(old, body)
+        raise
+
     reply = bank("/refund", {"capture_txn": p["capture_txn"], "amount_cents": body.amount_cents})
     if not reply or reply["result"] != "refunded":
+        with closing(db()) as c, c:
+            c.execute("DELETE FROM refund WHERE id=?", (rid,))   # nothing moved: the merchant may retry with this key
         raise HTTPException(502, f"Bank did not confirm the refund ({reply['reason'] if reply else 'no valid reply'})")
-    rid = "rf_" + secrets.token_hex(6)
     with closing(db()) as c, c:
+        c.execute("BEGIN IMMEDIATE")   # take the write lock first so two refunds cannot both read the old total
+        c.execute("UPDATE refund SET ledger_txn=? WHERE id=?", (reply["ledger_txn"], rid))
         p = load(c, p["id"])
         refunded = p["refunded_cents"] + body.amount_cents
         p = save(c, p, "refunded" if refunded == p["amount_cents"] else None, f"merchant:{merchant['id']}",
                  refunded_cents=refunded)
-        c.execute("INSERT INTO refund VALUES (?,?,?,?,?,?,?)",
-                  (rid, p["id"], merchant["id"], body.amount_cents, reply["ledger_txn"], idem, time.time()))
         audit(c, f"merchant:{merchant['id']}", "refund.created",
               {"payment_id": p["id"], "refund_id": rid, "amount_cents": body.amount_cents})
         add_trace(c, p["id"], f"Refund {rid}: reverse transfer {reply['ledger_txn']} "
@@ -552,10 +684,9 @@ def checkout_data(pid: str):
 
 
 class CardIn(BaseModel):
+    # The last 4 digits and brand are NOT taken from the browser: the vault reports them for the token.
     session_token: str
     card_token: str
-    last4: str
-    brand: str
 
 
 @app.post("/v1/payments/{pid}/card")
@@ -564,7 +695,7 @@ def pay_by_card(pid: str, body: CardIn):
     if "card" not in json.loads(p["methods"]):
         raise HTTPException(400, "Card is not enabled for this payment")
     with closing(db()) as c, c:
-        save(c, load(c, pid), None, method="card", card_token=body.card_token, last4=body.last4, brand=body.brand)
+        save(c, load(c, pid), None, method="card", card_token=body.card_token)
     nonce = secrets.token_hex(16)     # the vault passes it to the bank; we check the bank echoes it
     try:
         r = httpx.post(f"{config.VAULT_ORIGIN}/authorise", headers={"X-Internal-Token": INTERNAL}, timeout=20,
@@ -577,7 +708,7 @@ def pay_by_card(pid: str, body: CardIn):
         raise HTTPException(400, f"Card could not be used: {reason}")
     res = r.json()
     with closing(db()) as c, c:
-        save(c, load(c, pid), None, card_fingerprint=res["fingerprint"])
+        save(c, load(c, pid), None, card_fingerprint=res["fingerprint"], last4=res["last4"], brand=res["brand"])
     reply = bank_reply.verify(BANK_PUB, res["bank"], nonce)
     out = after_hold(pid, reply, ["Card entered in the vault iframe: spg-api never saw the card number",
                                   "Session token signature verified: amount taken from the server, not the browser",
@@ -598,6 +729,9 @@ def step_up(pid: str, body: StepUpIn):
     check_session_token(body.session_token, p)
     if p["status"] != "requires_action":
         raise HTTPException(409, f"Payment is {p['status']}, not waiting for a code")
+    if (p["state_deadline"] or 0) < time.time():   # the code is valid for 5 minutes (tech doc 6.9.2)
+        release(pid, "blocked", "stepup_expired", "payer")
+        raise HTTPException(400, "The code expired, so the payment was cancelled and your funds released.")
     ok = secrets.compare_digest(hashlib.sha256(f"{pid}:{body.otp.strip()}".encode()).hexdigest(), p["otp_hash"] or "")
     if ok:
         with closing(db()) as c, c:
@@ -690,7 +824,7 @@ def payment_for_browser(pid: str):
 
 # ================================================================== fraud analyst
 @app.get("/api/reviews")
-def review_queue():
+def review_queue(_staff: dict = Depends(require_analyst)):
     with closing(db()) as c:
         rows = c.execute("SELECT * FROM payment WHERE status='held' ORDER BY amount_cents DESC").fetchall()
     return [public_view(dict(r)) | {"payer_account": r["payer_account"]} for r in rows]
@@ -702,18 +836,19 @@ class DecisionIn(BaseModel):
 
 
 @app.post("/v1/reviews/{pid}/decision")
-def review_decision(pid: str, d: DecisionIn):
-    """Analyst approve = capture, reject = release. (Analyst login + MFA: board issue #4.)"""
+def review_decision(pid: str, d: DecisionIn, staff_user: dict = Depends(require_analyst)):
+    """Analyst approve = capture, reject = release. The server checks the ANALYST role and an MFA-backed
+    session on every call, and the decision is attributed to the signed-in analyst (tech doc 6.9.4)."""
     if d.decision not in ("approve", "reject") or len(d.reason.strip()) < 3:
         raise HTTPException(400, "decision must be approve or reject, with a reason")
+    actor = f"analyst:{staff_user['username']}"
     with closing(db()) as c, c:
         p = load(c, pid)
         if p["status"] != "held":
             raise HTTPException(409, f"Payment is {p['status']}, not held for review")
-        audit(c, "analyst:demo", f"review.{d.decision}", {"payment_id": pid, "reason": d.reason.strip()})
-        add_trace(c, pid, f"Fraud analyst decided: {d.decision.upper()} ({d.reason.strip()})")
-    p = (capture(pid, "analyst:demo") if d.decision == "approve"
-         else release(pid, "blocked", "analyst_rejected", "analyst:demo"))
+        audit(c, actor, f"review.{d.decision}", {"payment_id": pid, "reason": d.reason.strip()})
+        add_trace(c, pid, f"Fraud analyst {staff_user['username']} decided: {d.decision.upper()} ({d.reason.strip()})")
+    p = (capture(pid, actor) if d.decision == "approve" else release(pid, "blocked", "analyst_rejected", actor))
     return public_view(p)
 
 
@@ -788,7 +923,7 @@ def ui_config():
     return {"vault_origin": config.VAULT_ORIGIN, "bank_app_url": config.BANK_APP_URL}
 
 
-@app.get("/api/security")
+@app.get("/api/security", **DEMO)
 def security_overview():
     with closing(db()) as c:
         rows = c.execute("SELECT * FROM payment ORDER BY created_at DESC LIMIT 10").fetchall()
@@ -807,7 +942,7 @@ def security_overview():
             "accounts": bank_get("/accounts") or [], "ledger": bank_get("/ledger") or {"txns": [], "check": {}}}
 
 
-@app.post("/api/demo/tamper/payment/{pid}")
+@app.post("/api/demo/tamper/payment/{pid}", **DEMO)
 def tamper_payment(pid: str):
     """Simulates an attacker editing the database directly (bypassing the app)."""
     with closing(db()) as c, c:
@@ -815,7 +950,7 @@ def tamper_payment(pid: str):
     return {"ok": True, "message": "Amount multiplied by 10 directly in the database"}
 
 
-@app.post("/api/demo/tamper/audit")
+@app.post("/api/demo/tamper/audit", **DEMO)
 def tamper_audit():
     with closing(db()) as c, c:
         row = c.execute("SELECT seq, data FROM audit_event ORDER BY seq LIMIT 1").fetchone()
@@ -827,7 +962,7 @@ def tamper_audit():
     return {"ok": True, "message": f"Audit entry {row['seq']} edited directly in the database"}
 
 
-@app.post("/api/demo/tamper/ledger")
+@app.post("/api/demo/tamper/ledger", **DEMO)
 def tamper_ledger():
     try:
         httpx.post(f"{config.BANK_URL}/debug/tamper", headers={"X-Internal-Token": INTERNAL}, timeout=5)
@@ -836,7 +971,7 @@ def tamper_ledger():
     return {"ok": True, "message": "S$500 added to Alice's balance directly in the bank database"}
 
 
-@app.post("/api/demo/reset")
+@app.post("/api/demo/reset", **DEMO)
 def reset_demo():
     with closing(db()) as c, c:
         for t in ("payment", "refund", "webhook", "audit_event"):
@@ -877,11 +1012,33 @@ def verify_page():
 
 
 @app.get("/analyst")
-def analyst_page():
+def analyst_page(request: Request):
+    try:
+        require_analyst(request)
+    except HTTPException:   # not signed in (or not an analyst): go to the sign-in page first
+        return RedirectResponse("/login?next=/analyst", status_code=303)
     return page("analyst.html")
 
 
-@app.get("/security")
+@app.get("/login")
+def login_page():
+    return page("login.html")
+
+
+@app.get("/dev/authenticator", **DEMO)
+def authenticator_page():
+    return page("authenticator.html")
+
+
+@app.get("/api/dev/authenticator", **DEMO)
+def authenticator_data():
+    """Demo mode only: shows the analyst's current TOTP code, standing in for the phone's authenticator app."""
+    d = staff.dev_authenticator()
+    d["qr_image"] = segno.make(d["otpauth_uri"], error="m").svg_data_uri(scale=4)
+    return d
+
+
+@app.get("/security", **DEMO)
 def security_page():
     return page("security.html")
 
@@ -889,6 +1046,14 @@ def security_page():
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.post("/internal/sweep", include_in_schema=False)
+def sweep_now(x_internal_token: str = Header(default="")):
+    """Run the expiry sweep now instead of waiting for the timer (operators and tests). Internal callers only."""
+    if not secrets.compare_digest(x_internal_token, INTERNAL):
+        raise HTTPException(401, "caller not trusted")
+    return {"changed": sweep_once()}
 
 
 @app.get("/favicon.ico", include_in_schema=False)

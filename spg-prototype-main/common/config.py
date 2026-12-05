@@ -7,6 +7,7 @@ secrets; here they share one folder to keep the prototype simple, and
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import secrets
@@ -25,6 +26,15 @@ API_PORT = int(os.getenv("SPG_API_PORT", "8000"))
 VAULT_PORT = int(os.getenv("SPG_VAULT_PORT", "8001"))
 BANK_PORT = int(os.getenv("SPG_BANK_PORT", "8002"))
 
+# Demo mode switches on the pages that exist only to show the security features: the security panel, the
+# "attacker" buttons that edit databases directly, the data reset and the virtual authenticator. Set
+# SPG_DEMO_MODE=0 to run spg-api without them (they then answer 404 and are hidden from /docs).
+DEMO_MODE = os.getenv("SPG_DEMO_MODE", "1") != "0"
+# Set SPG_COOKIE_SECURE=1 when serving over HTTPS so the session cookie is never sent over plain HTTP.
+COOKIE_SECURE = os.getenv("SPG_COOKIE_SECURE", "0") == "1"
+SWEEP_SECONDS = float(os.getenv("SPG_SWEEP_SECONDS", "30"))   # how often expired holds are cleaned up
+HELD_REVIEW_HOURS = float(os.getenv("SPG_HELD_HOURS", "24"))   # how long an analyst has to decide a held payment
+
 API_ORIGIN = f"http://{HOST}:{API_PORT}"
 VAULT_ORIGIN = f"http://{HOST}:{VAULT_PORT}"
 BANK_URL = f"http://{HOST}:{BANK_PORT}"
@@ -34,6 +44,7 @@ DEMO_MERCHANT_NAME = "Demo Coffee Store"
 DEMO_API_KEY = "pk_sandbox_demo"
 DEMO_MERCHANT_ACCOUNT = "acct_merchant_demo"     # merchant's SIM_ACCOUNT at the Simulated Bank
 DEMO_MERCHANT_UEN = "T26LL0001A"                  # demo PayNow proxy (UEN) for the QR code
+DEMO_ANALYST_USER = "analyst"                      # seeded back-office user (password and TOTP are generated)
 BANK_APP_URL = f"{BANK_URL}/app"                   # mock banking app (PayNow QR scan-and-confirm)
 
 # Test cards only. Anything else is refused by the vault. Which account each card
@@ -54,6 +65,8 @@ SECRET_FILES = {
     "merchant_secret": 32,    # demo merchant's API secret
     "bank_card_key": 32,      # bank: looks up cards by keyed hash, never stores the PAN
     "paynow_bank_secret": 32, # shared by the bank app and SPG to sign PayNow callbacks
+    "auth_key": 32,           # api: signs the short-lived sign-in challenge between password and MFA
+    "mfa_key": 32,            # api: wraps each staff member's TOTP secret before it is stored
 }
 
 
@@ -93,6 +106,18 @@ def ensure_keys() -> None:
     meta = KEYS / "key_ids.json"
     if not meta.exists():
         meta.write_text(json.dumps({"kek": "kek-v1", "receipt": "rcpt-" + secrets.token_hex(4)}))
+
+    # Demo sign-in for the fraud analyst: a random password and a random TOTP secret, made once per install.
+    for name, make in (("analyst_password", lambda: secrets.token_urlsafe(9)),
+                       ("analyst_totp", lambda: base64.b32encode(secrets.token_bytes(20)).decode())):
+        p = KEYS / f"{name}.txt"
+        if not p.exists():
+            _write(p, make().encode())
+
+
+def staff_secret(name: str) -> str:
+    """The seeded analyst's generated password ('analyst_password') or TOTP secret ('analyst_totp')."""
+    return (KEYS / f"{name}.txt").read_text().strip()
 
 
 def secret(name: str) -> bytes:

@@ -14,7 +14,7 @@
   <div class="card" id="riskCard" style="display:none">
     <h2>Fraud check</h2>
     <div class="row"><span class="amount" id="score" style="font-size:28px"></span><span id="band" class="badge"></span></div>
-    <table><thead><tr><th>Reason</th><th>Points</th></tr></thead><tbody id="reasons"></tbody></table>
+    <table><thead><tr><th>Reason</th><th>Code</th><th>Points</th></tr></thead><tbody id="reasons"></tbody></table>
   </div>
   <div class="card">
     <h2>What SPG did, step by step</h2>
@@ -66,7 +66,7 @@ const TEXT = {
     const b = document.getElementById('band'); b.textContent = data.risk.band;
     b.className = 'badge ' + ({allow: 'ok', stepup: 'warn', hold: 'warn', block: 'bad'}[data.risk.band] || '');
     document.getElementById('reasons').innerHTML = data.risk.reasons.map(r =>
-      `<tr><td>${esc(r.factor)}</td><td>${r.points}</td></tr>`).join('');
+      `<tr><td>${esc(r.label || r.factor)}</td><td class="mono">${esc(r.factor)}</td><td>${r.points}</td></tr>`).join('');
   }
   document.getElementById('trace').innerHTML = data.trace.map(t => `<li>${esc(t)}</li>`).join('');
   if (data.receipt) {

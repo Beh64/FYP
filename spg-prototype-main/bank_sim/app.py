@@ -1,7 +1,7 @@
-"""Simulated Bank / Ledger Engine (tech doc 3.3, 8.1-8.3).
+"""Simulated Bank / Ledger Engine: plays the Simulated Acquirer and Simulated Bank (tech doc 7.5 and 7.6).
 
-Holds every participant's SIM_ACCOUNT (simulated SGD) and moves real
-double-entry money between them:
+The tech doc's acquirer only returns approve or decline. This prototype goes further and keeps every
+participant's account (simulated SGD) and moves double-entry money between them:
 
   authorise  -> HOLD: reserves funds on the payer (available balance drops, nothing moves)
   capture    -> LEDGER_TXN: debit payer, credit merchant (entries sum to zero)
@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from common import config, emvqr
 from common.crypto import canonical, ecdsa_sign, hmac_sha256
+from common.headers import add_security_headers
 
 config.ensure_keys()
 BANK_KEY = config.private_key("bank_ecdsa_p256")
@@ -56,6 +57,7 @@ SEED_CARDS = [
 
 app = FastAPI(title="Simulated Bank / Ledger Engine")
 app.mount("/static", StaticFiles(directory=config.WEB), name="static")
+add_security_headers(app, "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 
 
 # ================================================================== database

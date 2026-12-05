@@ -26,7 +26,11 @@ def main() -> None:
         procs.append(subprocess.Popen([sys.executable, "-m", "uvicorn", target, "--host", config.HOST,
                                        "--port", str(port), "--log-level", "warning"], cwd=ROOT))
         print(f"  started {name:<9} on port {port}")
-    print(f"\nOpen {config.API_ORIGIN}  (security panel: {config.API_ORIGIN}/security)\nCtrl+C to stop.\n")
+    print(f"\nOpen {config.API_ORIGIN}  (security panel: {config.API_ORIGIN}/security)")
+    print(f"\nFraud analyst sign-in ({config.API_ORIGIN}/analyst):  user '{config.DEMO_ANALYST_USER}'  "
+          f"password '{config.staff_secret('analyst_password')}'")
+    print(f"Its 6-digit code: {config.API_ORIGIN}/dev/authenticator (demo mode), or scan the QR there with a phone app.")
+    print("\nCtrl+C to stop.\n")
     try:
         while all(p.poll() is None for p in procs):
             time.sleep(0.5)

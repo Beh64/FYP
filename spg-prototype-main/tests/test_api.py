@@ -51,6 +51,12 @@ def test_idempotency_returns_same_payment():
     assert a["payment_id"] == b["payment_id"] and b.get("replayed")
 
 
+def test_same_idempotency_key_with_a_different_request_is_a_conflict():
+    assert signed_post("/v1/payments", ORDER, idem="conflict-key").status_code == 201
+    r = signed_post("/v1/payments", {**ORDER, "amount_cents": 9999}, idem="conflict-key")
+    assert r.status_code == 409 and "idempotency_conflict" in r.json()["detail"]
+
+
 def test_get_payment_needs_merchant_signature():
     pid = create()
     assert client.get(f"/v1/payments/{pid}").status_code == 401
@@ -64,8 +70,7 @@ def test_session_token_cannot_change_amount():
     payload, sig = token.split(".")
     forged = json.loads(spg.unb64(payload)); forged["amt"] = 1
     bad = spg.b64(spg.canonical(forged)) + "." + sig
-    r = client.post(f"/v1/payments/{pid}/card", json={"session_token": bad, "card_token": "tok_x", "last4": "4242",
-                                                       "brand": "Visa"})
+    r = client.post(f"/v1/payments/{pid}/card", json={"session_token": bad, "card_token": "tok_x"})
     assert r.status_code == 400
 
 

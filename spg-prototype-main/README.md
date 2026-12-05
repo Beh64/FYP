@@ -5,8 +5,9 @@ card and PayNow QR payments, a simulated bank with a double-entry ledger, fraud 
 review, refunds and signed webhooks. On top of that it shows the security the supervisor asked about, running for
 real: encryption, keys, hashing, digital signatures, checksums and service authentication.
 
-It is not the final product (no Next.js, PostgreSQL or Docker yet). No real money and no real cards: the bank is a
-simulator we wrote, and only the test cards below work.
+It is not the final product (no React/Vite, PostgreSQL, Redis or Docker yet; see
+[How this differs from the technical documentation](#how-this-differs-from-the-technical-documentation)).
+No real money and no real cards: the bank is a simulator we wrote, and only the test cards below work.
 
 **Current version:** [v0.2.0 – Follows the team technical documentation](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.2.0)
 · [All releases](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases)
@@ -21,6 +22,7 @@ simulator we wrote, and only the test cards below work.
 - [Demo script](#demo-script-about-8-minutes)
 - [API routes](#api-routes)
 - [Security features](#what-each-security-feature-is-and-where-it-is)
+- [How this differs from the technical documentation](#how-this-differs-from-the-technical-documentation)
 - [Working on the code](#working-on-the-code)
 - [Releases](#releases)
 
@@ -61,6 +63,10 @@ The first two lines are only needed once. Next time, just `cd` into the folder a
 
 Then open http://127.0.0.1:8000 in your browser. Press Ctrl+C in the terminal to stop.
 
+The terminal also prints the **fraud analyst sign-in** (user `analyst`, a random password made on first run).
+The analyst page asks for a 6-digit code as well: open http://127.0.0.1:8000/dev/authenticator (the stand-in for a
+phone's authenticator app) or scan the QR code on that page with a real authenticator app.
+
 ### 3. Run the tests
 
 - Windows: `.venv\Scripts\python -m pytest -q`
@@ -68,8 +74,17 @@ Then open http://127.0.0.1:8000 in your browser. Press Ctrl+C in the terminal to
 
 ### Good to know
 
-- Keys are created on first run in `keys/` and the databases in `data/`. Each person gets their own.
-  Both folders are in `.gitignore`: **never commit them**. Delete both folders to start again with new keys.
+- Keys (including the analyst's generated password and authenticator secret) are created on first run in `keys/`
+  and the databases in `data/`. Each person gets their own. Both folders are in `.gitignore`: **never commit
+  them**. Delete both folders to start again with new keys.
+- Settings (environment variables, all optional):
+
+  | Variable | Default | What it does |
+  |---|---|---|
+  | `SPG_DEMO_MODE` | `1` | `0` turns off the security panel, the "attacker" buttons, the data reset and the virtual authenticator: they answer 404 and disappear from `/docs` |
+  | `SPG_COOKIE_SECURE` | `0` | `1` marks the sign-in cookie `Secure` (use when served over HTTPS) |
+  | `SPG_HELD_HOURS` | `24` | How long an analyst has to decide a held payment before it expires and the hold is released |
+  | `SPG_SWEEP_SECONDS` | `30` | How often the sweeper looks for payments to expire |
 - Ports 8000, 8001 and 8002 must be free. If one is taken, set a different one before running, for example
   `$env:SPG_API_PORT="9000"` then run as usual (PowerShell), or `SPG_API_PORT=9000 .venv/bin/python run.py` (Mac/Linux). Also `SPG_VAULT_PORT`, `SPG_BANK_PORT`.
 - Getting updates from the team: `git pull`, then rerun the pip install line if `requirements.txt` changed.
@@ -78,20 +93,22 @@ Then open http://127.0.0.1:8000 in your browser. Press Ctrl+C in the terminal to
 
 | Service | Port | Job | Sees card numbers? |
 |---|---|---|---|
-| `api/` spg-api | 8000 | Payments API, checkout, fraud scoring, refunds, webhooks, receipts, audit log, analyst page, demo shop | **No**, only tokens |
+| `api/` spg-api | 8000 | Payments API, checkout, fraud scoring, refunds, webhooks, receipts, audit log, analyst sign-in and review page, expiry sweeper, demo shop | **No**, only tokens |
 | `vault/` spg-vault | 8001 | Card-field iframe, encrypts cards, forwards the card to the bank | Yes, in memory only |
 | `bank_sim/` Simulated Bank | 8002 | Accounts, holds, double-entry ledger; the mock banking app at `/app` | Yes (it is the bank) |
 
 | Folder / file | What's in it |
 |---|---|
-| `api/app.py` | All spg-api routes, the payment state machine, webhooks, audit chain |
-| `api/fraud.py` | Fraud score (0–100) and band |
+| `api/app.py` | All spg-api routes, the payment state machine, webhooks, audit chain, expiry sweeper |
+| `api/staff.py` | Back-office sign-in: Argon2id password, TOTP code, sessions, lockout |
+| `api/fraud.py` | Fraud score (0–100), band and plain-language reasons |
 | `bank_sim/app.py` | Ledger engine: authorise (hold), capture, release, refund, ledger check; PayNow bank app |
 | `vault/app.py` | Card iframe, tokenisation, envelope encryption |
 | `common/crypto.py` | All the cryptography, in one place |
 | `common/emvqr.py` | PayNow / SGQR (EMVCo) QR payload with CRC-16 |
 | `common/bank_reply.py` | Checks the bank's ECDSA signature and nonce |
-| `common/config.py` | Ports, keys, demo merchant |
+| `common/headers.py` | Browser security headers (frame and content rules) |
+| `common/config.py` | Ports, keys, settings, demo merchant |
 | `web/` | HTML pages: shop, checkout, result, analyst, bank app, security panel, receipt verify |
 
 ## How a payment works
@@ -111,6 +128,11 @@ created ──> authorised ──> captured ──> settled ──> refunded
 
 A partial refund keeps the payment `settled`; refunding the rest makes it `refunded`. Any other change is refused.
 
+Money never stays reserved for ever. A sweeper checks every 30 seconds and releases the hold of a payment that
+stopped moving: a step-up code not entered within **5 minutes** (payment `blocked`), a held payment nobody reviewed
+within **24 hours** (`expired`), a payment stuck in `authorised` for 2 minutes after an interrupted request
+(`blocked`), and a checkout session left unpaid for 30 minutes (`expired`).
+
 | Fraud score | Band | What happens |
 |---|---|---|
 | 0–39 | allow | Captured at once |
@@ -118,8 +140,11 @@ A partial refund keeps the payment `settled`; refunding the rest makes it `refun
 | 60–84 | hold | Waits for an analyst on `/analyst` |
 | 85+ | block | Hold released, nothing charged |
 
-Points: base 5; amount ≥ S$100 +40, ≥ S$300 +65, ≥ S$800 +85; new payer +10; 3 or more payments in 10 minutes +30
-(`api/fraud.py`). The shop's four prices land in each band: S$12.90 allow, S$149 stepup, S$349 hold, S$900 block.
+Points: base 5; amount ≥ S$100 +40, ≥ S$300 +65, ≥ S$800 +85; new payer +10; 4 or more earlier attempts from the
+same payer in 10 minutes +35 (`api/fraud.py`). Declined attempts count too, because a run of declines is what card
+testing looks like. Every reason has a plain-language label, shown to analysts and on the result page. The shop's
+four prices land in each band: S$12.90 allow, S$149 stepup, S$349 hold, S$900 block. Buy the S$12.90 item five
+times in a row to see the velocity rule ask for a code on the fifth.
 
 ## Test cards and accounts
 
@@ -137,6 +162,9 @@ Any future expiry (for example 12/30) and any 3-digit security code. The merchan
 
 ## Demo script (about 8 minutes)
 
+Before you start, open the security panel and press **Reset demo data**. The fraud score counts a payer's attempts in
+the last 10 minutes, so payments left over from a rehearsal would change the scores below.
+
 1. **Shop** (`/`): buy the **S$12.90** house blend. The shop's server signs the request (HMAC-SHA256 with timestamp
    and Idempotency-Key) and SPG checks it before creating the payment.
 2. **Checkout, card**: the card box is an iframe from the vault (port 8001, a different origin), so the card
@@ -149,7 +177,9 @@ Any future expiry (for example 12/30) and any 3-digit security code. The merchan
    The app reads the QR, shows the CRC-16 check, and you confirm as a customer. The bank sends SPG a signed callback
    and the checkout moves to the result page by itself.
 6. **Analyst**: buy the **S$349** machine by card. It is **held**; the money is reserved, not taken. Open
-   **Fraud analyst** (`/analyst`) and Approve (captured) or Reject (released) with a reason.
+   **Fraud analyst** (`/analyst`): without signing in you are sent to the sign-in page. Sign in as `analyst` with the
+   password from the terminal, then the code from `/dev/authenticator`. Approve (captured) or Reject (released) with a
+   reason. The audit log records the decision under `analyst:analyst`.
 7. **Block**: the **S$900** bundle scores 85+ and is blocked; Alice's hold is released.
 8. **Refund**: back on the shop, the merchant's orders table has **Refund**. Try part of an amount, then the rest.
    The shop's webhook table shows each event with a verified Ed25519 signature.
@@ -175,7 +205,8 @@ Merchant routes need `X-Api-Key`, `X-Timestamp` (ISO 8601, 5-minute window) and
 | `POST /v1/payments/{id}/stepup` | Checkout page | One-time code for the stepup band (3 tries) |
 | `POST /v1/paynow/{id}/qr` | Checkout page | PayNow QR payload and image |
 | `POST /v1/paynow/callback` | Simulated Bank | Payer confirmed in the bank app (HMAC-signed by the bank) |
-| `GET /api/reviews`, `POST /v1/reviews/{id}/decision` | Analyst page | Held payments; approve or reject with a reason |
+| `POST /v1/auth/login`, `POST /v1/auth/mfa`, `POST /v1/auth/logout`, `GET /api/auth/me` | Sign-in page | Analyst sign-in in two steps (password, then code) and sign-out |
+| `GET /api/reviews`, `POST /v1/reviews/{id}/decision` | Analyst page (**signed-in analyst only**) | Held payments; approve or reject with a reason |
 | `POST /v1/receipts/verify`, `GET /v1/keys/signing` | Anyone | Check a receipt; SPG's Ed25519 public key |
 
 Webhooks to the merchant (`payment.settled`, `payment.held`, `payment.blocked`, `payment.declined`,
@@ -185,17 +216,21 @@ Webhooks to the merchant (`payment.settled`, `payment.held`, `payment.blocked`, 
 
 | Feature | How | File |
 |---|---|---|
+| Card details on receipts | The vault reports the last 4 digits and brand for a token; the browser's claim is ignored, so a receipt cannot be forged | `vault/app.py`, `api/app.py` |
 | Card encryption | AES-256-GCM, a new data key per card, data key wrapped with the master key (AES key wrap, RFC 3394). Token used as AAD so ciphertext cannot be moved to another row | `common/crypto.py`, `vault/app.py` |
 | Tokenisation | Card swapped for `tok_...`; spg-api only stores the token and last 4 digits | `vault/app.py` |
 | Security code | Never written to disk; kept in memory for 2 minutes then deleted | `vault/app.py` |
 | Merchant authentication | API key + HMAC-SHA256 over `timestamp.body`, 5-minute window | `api/app.py` `check_merchant` |
-| Duplicate protection | Idempotency-Key: the same request twice gives the same payment | `api/app.py` |
-| Amount cannot be changed in the browser | Checkout session token signed with HMAC; amount always read from the server | `api/app.py` `check_session_token` |
+| Duplicate protection | Idempotency-Key: the same request twice gives the same payment or refund, even when sent at the same moment (the key is reserved before any money moves); the same key with a different request is refused (409) | `api/app.py` |
+| Staff sign-in | Argon2id password (19 MiB, 2 iterations), then TOTP (RFC 6238, a code works once); session in an HttpOnly, SameSite=Strict cookie, 15-minute idle timeout; 5 failures lock the username for 15 minutes; generic errors; TOTP secret stored encrypted; every sign-in and failure is audited | `api/staff.py` |
+| No money stuck on hold | Sweeper releases abandoned step-ups, unreviewed held payments and interrupted requests | `api/app.py` `sweep_once` |
+| Browser headers | No page can be framed; the card fields can be framed only by the checkout origin; `nosniff`, no referrer | `common/headers.py` |
+| Amount cannot be changed in the browser | The amount is always read from the server's record, never from the browser. The checkout session token (HMAC) also binds payment, merchant, amount and expiry | `api/app.py` `check_session_token` |
 | Transaction checksum | HMAC-SHA256 over each payment row, checked before every change | `api/app.py` `payment_mac` |
 | State machine | The doc's states (created … refunded, see above); illegal moves refused | `api/app.py` `ALLOWED` |
 | Bank reply authenticity | Bank signs every reply with ECDSA P-256; spg-api checks the signature and that its nonce is echoed | `bank_sim/app.py`, `common/bank_reply.py` |
 | Double-entry ledger | Every money movement is two entries that sum to zero; balances are replayed from the ledger to catch direct edits | `bank_sim/app.py` `ledger` |
-| Fraud scoring and step-up | Score bands allow / stepup / hold / block; one-time code stored as a hash, 3 tries | `api/fraud.py`, `api/app.py` |
+| Fraud scoring and step-up | Score bands allow / stepup / hold / block; one-time code stored as a hash, 3 tries, valid 5 minutes | `api/fraud.py`, `api/app.py` |
 | PayNow QR | EMVCo / SGQR payload with CRC-16/CCITT-FALSE; bank callback signed with HMAC-SHA256; amount and reference re-checked | `common/emvqr.py`, `api/app.py` |
 | Digital receipt | Ed25519 signature; public verify endpoint and public key | `api/app.py` |
 | Signed webhooks | Ed25519 over `timestamp.body`; the demo shop verifies before trusting | `api/app.py` `send_webhook`, `demo_webhook` |
@@ -203,6 +238,23 @@ Webhooks to the merchant (`payment.settled`, `payment.held`, `payment.blocked`, 
 | Service-to-service trust | Shared internal token header (stand-in for mutual TLS) | `vault/app.py`, `bank_sim/app.py` |
 | Bank card data | The bank stores an HMAC fingerprint of each card number, not the number | `bank_sim/app.py` |
 | Hashing | SHA-256 / HMAC-SHA256 only. No MD5 or SHA-1 anywhere | all |
+
+## How this differs from the technical documentation
+
+The prototype shows the payment core and its security. It is not a build of every module in the technical
+documentation (TD). Be ready to say this when asked.
+
+| Topic | TD | Prototype |
+|---|---|---|
+| Stack | React, Vite, FastAPI, PostgreSQL, Redis, Docker, Nginx | Plain HTML pages, FastAPI, SQLite, three local processes |
+| Accounts and login | Registration, Argon2id, mandatory TOTP or passkeys, RBAC, customer, merchant, analyst and admin portals | One seeded fraud analyst with Argon2id + TOTP and a server-side session. No registration, passkeys, recovery codes, other roles or portals; the merchant is a fixed demo shop |
+| Payment states | CREATED, REQUIRES_ACTION, HELD, PROCESSING, SUCCEEDED, FAILED, BLOCKED, **UNKNOWN**, EXPIRED, REFUNDED | created, authorised, requires_action, held, captured, settled, refunded, declined, blocked, expired. **No UNKNOWN state or reconciliation yet**: a bank reply that is lost after the bank acted is not resolved automatically (the sweeper records it in the audit log and retries) |
+| Bank | Simulated Acquirer (approve or decline) | Simulated Bank with accounts, holds and a double-entry ledger, which goes further than the TD |
+| Service trust | Mutual TLS with a private CA | A shared internal token header (stand-in) |
+| Merchant API | `POST /v1/payment_sessions`; headers `SPG-Key`, `SPG-Timestamp` (Unix), `SPG-Signature` | `POST /v1/payments`; headers `X-Api-Key`, `X-Timestamp` (ISO 8601), `X-Signature` |
+| Webhooks | HMAC-SHA256 per merchant secret, retried by a worker | Ed25519 with one SPG key, one attempt, sent inside the request |
+| Fraud engine | Velocity per card, email, IP and device; country mismatch; blocklists; Isolation Forest | Amount, new payer and per-account velocity (declines counted). No model, device, IP, country or blocklists |
+| Tamper protection | Integrity MAC on payments, hash-chained audit log | Same. The MAC covers the main fields (not risk fields or receipts) |
 
 ## Working on the code
 
@@ -224,6 +276,7 @@ Each working milestone gets a release so we can show progress and anyone can dow
 
 | Version | Date | What's in it |
 |---|---|---|
+| Unreleased | 5 Dec 2026 | Analyst sign-in with Argon2id + TOTP; expiry sweeper and 5-minute step-up code; idempotent refunds that cannot race; receipt card details taken from the vault; declined attempts count towards velocity; plain-language fraud reasons; demo-only routes switchable off; security headers; virtualenvs removed from the repo; 77 tests |
 | [v0.2.0](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.2.0) | 4 Dec 2026 | Follows the team technical documentation: double-entry ledger bank, fraud scoring with step-up and analyst review, PayNow QR with a mock banking app, refunds, Ed25519 webhooks, refreshed page design, 49 tests |
 | [v0.1.0](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.1.0) | 4 Dec 2026 | First security prototype: card vault, signed requests, checksums, signed receipts, audit log, security panel, 20 tests |
 

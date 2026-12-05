@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from common import config
 from common.crypto import (InvalidTag, b64, card_brand, decrypt_envelope,
                            encrypt_envelope, hmac_sha256, luhn_ok)
+from common.headers import add_security_headers
 
 config.ensure_keys()
 KEK = config.secret("kek_v1")
@@ -35,6 +36,8 @@ CVC_TTL = 120
 _cvc: dict[str, tuple[str, float]] = {}   # token -> (cvc, expires_at); memory only
 
 app = FastAPI(title="spg-vault")
+# Only the checkout page (spg-api's origin) may put the card fields in a frame, so no other site can overlay them.
+add_security_headers(app, f"frame-ancestors {config.API_ORIGIN}; base-uri 'none'; object-src 'none'", frame_options=None)
 
 
 def db() -> sqlite3.Connection:
@@ -128,7 +131,8 @@ def authorise(req: AuthorizeIn, x_internal_token: str = Header(default="")):
         pan = cvc = body = None   # drop references to the card data straight away
     trace += ["Hold requested from the Simulated Bank (internal channel; mutual TLS in the full design)",
               "Card number and security code discarded from memory"]
-    return {"bank": bank, "fingerprint": row["fingerprint"], "trace": trace}
+    return {"bank": bank, "fingerprint": row["fingerprint"], "last4": row["last4"], "brand": row["brand"],
+            "trace": trace}
 
 
 # ------------------------------------------------------------------ demo inspection (internal)

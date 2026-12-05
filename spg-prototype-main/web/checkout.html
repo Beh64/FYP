@@ -105,7 +105,7 @@ window.addEventListener('message', async (event) => {
   if (m.type === 'error') return fail(m.message);
   if (m.type !== 'token') return;
   const r = await fetch(`/v1/payments/${pid}/card`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_token: session.session_token, card_token: m.token, last4: m.last4, brand: m.brand})});
+    body: JSON.stringify({session_token: session.session_token, card_token: m.token})});   // the vault tells spg-api the last 4 and brand
   const d = await r.json();
   if (r.status === 402) return done();
   if (!r.ok) return fail(d.detail);
@@ -117,8 +117,8 @@ function stepUp(d) {
   document.getElementById('payCard').style.display = 'none';
   document.getElementById('stepCard').style.display = '';
   document.getElementById('score').textContent = d.risk.score + '/100';
-  document.getElementById('devEmail').innerHTML = 'Sandbox "email": your verification code is <b>' + d.dev_otp +
-      '</b>. (A real system emails or texts it; it is never shown on screen.)';
+  document.getElementById('devEmail').innerHTML = 'Sandbox only: your verification code is <b>' + d.dev_otp +
+      '</b>. A real system sends it by email or SMS and never shows it here. The code works for 5 minutes.';
   document.getElementById('otp').focus();
 }
 async function sendOtp() {
