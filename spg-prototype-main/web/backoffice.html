@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SPG back office</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><b>SPG Back office</b><a href="/">Shop</a><a href="/backoffice" aria-current="page">Back office</a><a href="/security">Security panel</a><a href="/dev/inbox">Dev inbox</a><a href="/verify">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
+<main>
+  <div class="note row" style="justify-content:space-between">
+    <span>Held payments wait here and <b>nothing has been charged</b>. <b>Approve</b> sends the payment to the acquirer;
+      <b>Reject</b> blocks it. Every decision needs a reason and is written to the audit log under your name, before
+      anything else happens. An unreviewed payment expires after 24 hours.</span>
+    <span class="row"><span class="badge ok" id="who"></span><button class="secondary" onclick="signOut()">Sign out</button></span>
+  </div>
+  <br>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">Review queue</h2>
+      <select id="status" onchange="load()"><option value="HELD">Held for review</option>
+        <option value="BLOCKED">Blocked after failed verification (read only)</option></select></div>
+    <table><thead><tr><th>Case</th><th>Amount</th><th>Card</th><th>Score</th><th>Why flagged</th><th>History</th><th>Decision</th></tr></thead>
+      <tbody id="queue"></tbody></table>
+  </div>
+</main>
+<script>
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const toLogin = () => { location.href = '/login?next=/backoffice'; };
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { toLogin(); throw new Error('signed out'); }   // session ended: sign in again
+  return r;
+}
+async function load() {
+  const status = document.getElementById('status').value;
+  const me = await api('/auth/me');
+  document.getElementById('who').textContent = 'Signed in as ' + (await me.json()).email + ' (MFA)';
+  const q = await (await api('/backoffice/reviews?status=' + status)).json();
+  document.getElementById('queue').innerHTML = q.map(p => `<tr>
+    <td><a href="/checkout/${esc(p.payment_id)}/outcome" class="mono">${esc(p.id)}</a><br><span class="muted">${esc(p.order_ref)}</span></td>
+    <td>S$${(p.amount_cents / 100).toFixed(2)}</td><td class="mono">${esc(p.card)}</td>
+    <td><span class="badge warn">${p.risk.score}</span></td>
+    <td>${p.risk.reasons.filter(r => r.code !== 'BASE').map(r => esc(r.label) + ' (+' + r.points + ')').join('<br>')}</td>
+    <td>${p.history} other payment(s) with this card</td>
+    <td>${status === 'HELD' ? `<div class="row"><button onclick="decide('${esc(p.id)}','APPROVE')">Approve</button>
+        <button class="reject" onclick="decide('${esc(p.id)}','REJECT')">Reject</button></div>` : '<span class="muted">' + esc(p.opened_for) + '</span>'}</td></tr>`).join('')
+    || '<tr><td colspan="7" class="muted">Nothing to review. Buy the S$349 espresso machine to create one.</td></tr>';
+}
+async function decide(id, decision) {
+  const reason = prompt(`Reason to ${decision.toLowerCase()} (required, goes into the audit log):`,
+                        decision === 'APPROVE' ? 'Called customer, purchase confirmed' : 'Customer did not recognise it');
+  if (!reason) return;
+  const r = await api(`/backoffice/reviews/${id}/decision`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                           body: JSON.stringify({decision, reason})});
+  if (!r.ok) alert((await r.json()).error.message);
+  load();
+}
+async function signOut() { await fetch('/auth/logout', {method: 'POST'}); toLogin(); }
+load().catch(() => {});
+</script>
+<script>fetch('/api/config').then(r => r.json()).then(c => document.querySelectorAll('.bankLink').forEach(a => a.href = c.bank_app_url));</script>
+</body></html>

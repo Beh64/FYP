@@ -1,9 +1,9 @@
-"""Ports, paths and keys shared by the three services.
+"""Ports, paths and keys shared by the services.
 
 Keys are generated on first run into ./keys (which is in .gitignore).
 In the real system each service would only receive its own keys as Docker
 secrets; here they share one folder to keep the prototype simple, and
-`load_keys()` callers only use the keys their service is allowed to have.
+callers only use the keys their service is allowed to have.
 """
 from __future__ import annotations
 
@@ -24,48 +24,62 @@ WEB = ROOT / "web"
 HOST = os.getenv("SPG_HOST", "127.0.0.1")
 API_PORT = int(os.getenv("SPG_API_PORT", "8000"))
 VAULT_PORT = int(os.getenv("SPG_VAULT_PORT", "8001"))
-BANK_PORT = int(os.getenv("SPG_BANK_PORT", "8002"))
+ACQUIRER_PORT = int(os.getenv("SPG_ACQUIRER_PORT", "8002"))
 
 # Demo mode switches on the pages that exist only to show the security features: the security panel, the
-# "attacker" buttons that edit databases directly, the data reset and the virtual authenticator. Set
-# SPG_DEMO_MODE=0 to run spg-api without them (they then answer 404 and are hidden from /docs).
+# "attacker" buttons that edit databases directly, the data reset, the virtual authenticator and the dev inbox.
+# Set SPG_DEMO_MODE=0 to run spg-api without them (they then answer 404 and are hidden from /docs).
 DEMO_MODE = os.getenv("SPG_DEMO_MODE", "1") != "0"
-# Set SPG_COOKIE_SECURE=1 when serving over HTTPS so the session cookie is never sent over plain HTTP.
+# Set SPG_COOKIE_SECURE=1 when serving over HTTPS so the session cookie is never sent over plain HTTP. (The tech
+# doc says "HttpOnly Secure cookie"; browsers refuse Secure cookies on plain http, so the prototype's default is off.)
 COOKIE_SECURE = os.getenv("SPG_COOKIE_SECURE", "0") == "1"
-SWEEP_SECONDS = float(os.getenv("SPG_SWEEP_SECONDS", "30"))   # how often expired holds are cleaned up
-HELD_REVIEW_HOURS = float(os.getenv("SPG_HELD_HOURS", "24"))   # how long an analyst has to decide a held payment
+
+SWEEP_SECONDS = float(os.getenv("SPG_SWEEP_SECONDS", "30"))          # how often stuck payments are looked at
+WORKER_POLL_SECONDS = float(os.getenv("SPG_WORKER_POLL", "0.5"))     # how often spg-worker looks for jobs
+ACQUIRER_TIMEOUT = float(os.getenv("SPG_ACQUIRER_TIMEOUT", "10"))    # no reply in 10 s -> UNKNOWN (tech doc 6.7)
+UNKNOWN_AFTER_SECONDS = float(os.getenv("SPG_UNKNOWN_AFTER", "60"))  # the worker reconciles UNKNOWN older than 1 min
+# Webhook retries: 1 m, 5 m, 30 m, 2 h, 6 h (tech doc 7.11.7). Override for tests, e.g. SPG_WEBHOOK_BACKOFF=1,1,1
+WEBHOOK_BACKOFF = tuple(float(x) for x in os.getenv("SPG_WEBHOOK_BACKOFF", "60,300,1800,7200,21600").split(","))
+HELD_REVIEW_HOURS = float(os.getenv("SPG_HELD_HOURS", "24"))     # how long an analyst has to decide a held payment
+STEPUP_MINUTES = 5                                                    # step-up code lifetime (tech doc 6.9.2)
+SESSION_MINUTES = 30                                                  # unpaid checkout session expires (tech doc 6.7)
 
 API_ORIGIN = f"http://{HOST}:{API_PORT}"
 VAULT_ORIGIN = f"http://{HOST}:{VAULT_PORT}"
-BANK_URL = f"http://{HOST}:{BANK_PORT}"
+ACQUIRER_URL = f"http://{HOST}:{ACQUIRER_PORT}"
+BANK_APP_URL = f"{ACQUIRER_URL}/app"                  # the Simulated Bank (PayNow) banking-app page
 
 DEMO_MERCHANT_ID = "m_demo_store"
 DEMO_MERCHANT_NAME = "Demo Coffee Store"
-DEMO_API_KEY = "pk_sandbox_demo"
-DEMO_MERCHANT_ACCOUNT = "acct_merchant_demo"     # merchant's SIM_ACCOUNT at the Simulated Bank
-DEMO_MERCHANT_UEN = "T26LL0001A"                  # demo PayNow proxy (UEN) for the QR code
-DEMO_ANALYST_USER = "analyst"                      # seeded back-office user (password and TOTP are generated)
-BANK_APP_URL = f"{BANK_URL}/app"                   # mock banking app (PayNow QR scan-and-confirm)
+DEMO_API_KEY = "pk_test_demo_store"
+DEMO_MERCHANT_UEN = "T26LL0001A"                      # demo PayNow proxy (UEN) for the QR code
+DEMO_ANALYST_EMAIL = "analyst@spg.example"            # seeded back-office user (password and TOTP are generated)
 
-# Test cards only. Anything else is refused by the vault. Which account each card
-# draws from (and its balance) is set up by the Simulated Bank (bank_sim/app.py).
+# Test cards only. Anything else is refused by the vault (the "test-BIN allow-list"). What the Simulated Acquirer
+# does with each one:
+#   approve ............ approved with an auth code
+#   limit_cents ........ approved up to this amount, else declined (insufficient_funds)
+#   decline ............ declined with that reason
+#   late ............... the acquirer decides at once but answers after the timeout, so SPG sees no reply (UNKNOWN)
 TEST_CARDS = {
-    "4242424242424242": "approve",
-    "5555555555554444": "approve",
-    "4000000000000002": "decline",          # bank declines
-    "4000000000009995": "insufficient_funds",
+    "4242424242424242": {"mode": "approve"},
+    "5555555555554444": {"mode": "approve", "limit_cents": 5_000},
+    "4000000000000002": {"mode": "decline", "reason": "do_not_honour"},
+    "4000000000009995": {"mode": "decline", "reason": "insufficient_funds"},
+    "4000000000000119": {"mode": "approve", "late": True},
+    "4000000000000259": {"mode": "decline", "reason": "do_not_honour", "late": True},
 }
+LATE_REPLY_SECONDS = ACQUIRER_TIMEOUT + 2
 
 SECRET_FILES = {
     "kek_v1": 32,             # vault master key (wraps data keys)
     "fingerprint_key": 32,    # vault: card fingerprint for fraud rules
     "internal_token": 32,     # stand-in for mutual TLS between services
-    "session_key": 32,        # api: signs checkout session tokens
+    "session_key": 32,        # api: signs checkout session tokens and PayNow references
     "integrity_key": 32,      # api: payment record checksum
-    "merchant_secret": 32,    # demo merchant's API secret
-    "bank_card_key": 32,      # bank: looks up cards by keyed hash, never stores the PAN
-    "paynow_bank_secret": 32, # shared by the bank app and SPG to sign PayNow callbacks
-    "auth_key": 32,           # api: signs the short-lived sign-in challenge between password and MFA
+    "merchant_secret": 32,    # demo merchant's API secret (signs requests to SPG)
+    "webhook_secret": 32,     # demo merchant's webhook secret (SPG's worker signs events with it)
+    "auth_key": 32,           # api: signs the pending-session token between the password step and the MFA step
     "mfa_key": 32,            # api: wraps each staff member's TOTP secret before it is stored
 }
 
@@ -95,12 +109,12 @@ def ensure_keys() -> None:
         (KEYS / "receipt_ed25519.pub.pem").write_bytes(
             k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
 
-    bank = KEYS / "bank_ecdsa_p256.pem"
-    if not bank.exists():
+    acquirer = KEYS / "acquirer_ecdsa_p256.pem"
+    if not acquirer.exists():
         k = ec.generate_private_key(ec.SECP256R1())
-        _write(bank, k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                     serialization.NoEncryption()))
-        (KEYS / "bank_ecdsa_p256.pub.pem").write_bytes(
+        _write(acquirer, k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
+        (KEYS / "acquirer_ecdsa_p256.pub.pem").write_bytes(
             k.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
 
     meta = KEYS / "key_ids.json"

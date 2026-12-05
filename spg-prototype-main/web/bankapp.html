@@ -3,18 +3,14 @@
 <link rel="stylesheet" href="/static/style.css">
 <style> header { background:linear-gradient(90deg,#4c1d95,#6d28d9); } header b::before { display:none; }
   .phone { max-width:440px; margin:28px auto; } button { background:#6d28d9; width:100%; justify-content:center; }
-  button:hover { background:#5b21b6; } select { width:100%; } th { background:none; text-transform:none; letter-spacing:0; font-size:13px; } </style></head>
+  button:hover { background:#5b21b6; } th { background:none; text-transform:none; letter-spacing:0; font-size:13px; } </style></head>
 <body>
-<header><b>Simulated Bank · mobile app</b></header>
+<header><b>Simulated Bank (PayNow) · banking app</b></header>
 <main class="phone">
   <div class="card">
-    <h2>Logged in as</h2>
-    <select id="acct"></select>
-    <p class="muted">Demo: pick which customer is using the app. Balances are their SIM_ACCOUNTs at the Simulated Bank.</p>
-  </div>
-  <div class="card">
     <h2>Scan PayNow QR</h2>
-    <p class="muted">A real app uses the camera. Here the QR's payload is passed in from the checkout (or paste one).</p>
+    <p class="muted">A real app uses the camera. Here the QR's payload is passed in from the checkout (or paste one).
+      The app checks the CRC-16 checksum, the amount and the expiry before it lets you pay.</p>
     <textarea id="payload" style="min-height:90px" oninput="scan()"></textarea>
     <div id="details" style="display:none">
       <table>
@@ -22,7 +18,7 @@
         <tr><th>UEN</th><td id="uen"></td></tr>
         <tr><th>Amount</th><td id="amt" class="amount" style="font-size:22px"></td></tr>
         <tr><th>Reference</th><td id="ref" class="mono"></td></tr>
-        <tr><th>QR checksum</th><td><span class="badge ok">CRC-16 valid</span></td></tr>
+        <tr><th>Checks</th><td><span class="badge ok">CRC-16 valid</span> <span class="badge ok">not expired</span></td></tr>
       </table><br>
       <button id="confirm" onclick="pay()">Confirm payment</button>
     </div>
@@ -32,13 +28,8 @@
 <script>
 const money = (c) => 'S$' + (c / 100).toFixed(2);
 const box = (cls, text) => { const m = document.getElementById('msg'); m.className = 'msg show ' + cls; m.textContent = text; };
+const why = (d) => (d && (d.detail || (d.error && d.error.message))) || 'Something went wrong';
 
-async function accounts() {
-  const sel = document.getElementById('acct'), keep = sel.value;
-  const list = await (await fetch('/app/accounts')).json();
-  sel.innerHTML = list.map(a => `<option value="${a.id}">${a.name} (available ${money(a.available_cents)})</option>`).join('');
-  if (keep) sel.value = keep;
-}
 async function scan() {
   const payload = document.getElementById('payload').value.trim();
   document.getElementById('details').style.display = 'none';
@@ -46,7 +37,7 @@ async function scan() {
   if (!payload) return;
   const r = await fetch('/app/scan', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({payload})});
   const d = await r.json();
-  if (!r.ok) return box('bad', d.detail);
+  if (!r.ok) return box('bad', why(d));
   document.getElementById('to').textContent = d.merchant_name;
   document.getElementById('uen').textContent = d.uen;
   document.getElementById('amt').textContent = money(d.amount_cents);
@@ -57,18 +48,13 @@ async function scan() {
 async function pay() {
   document.getElementById('confirm').disabled = true;
   const r = await fetch('/app/pay', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({payload: document.getElementById('payload').value.trim(), account_id: document.getElementById('acct').value})});
+    body: JSON.stringify({payload: document.getElementById('payload').value.trim()})});
   const d = await r.json();
-  if (!r.ok) { document.getElementById('confirm').disabled = false; return box('bad', d.detail); }
-  const words = {settled: ['ok', 'Paid. You can go back to the merchant\'s page.'],
-                 held: ['warn', 'The merchant\'s payment provider is reviewing this payment. Your money is on hold, not taken.'],
-                 declined: ['bad', 'Payment declined: ' + (d.reason || '')],
-                 blocked: ['bad', 'Payment blocked by fraud checks. Nothing was taken.']}[d.status] || ['warn', d.status];
-  box(words[0], words[1]);
-  accounts();
+  if (!r.ok) { document.getElementById('confirm').disabled = false; return box('bad', why(d)); }
+  box('ok', d.state === 'SUCCEEDED' ? 'Paid. You can go back to the merchant\'s page.' : 'Sent. Payment state: ' + d.state);
 }
 const fromUrl = new URLSearchParams(location.search).get('payload');
 if (fromUrl) document.getElementById('payload').value = fromUrl;
-accounts().then(scan);
+scan();
 </script>
 </body></html>

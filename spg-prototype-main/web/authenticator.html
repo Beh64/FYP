@@ -8,7 +8,7 @@
   .bar div { height:100%; background:var(--brand); transition:width 1s linear; }
 </style></head>
 <body>
-<header><b>SPG Virtual authenticator</b><a href="/">Shop</a><a href="/login">Staff sign-in</a><a href="/security">Security panel</a></header>
+<header><b>SPG Virtual authenticator</b><a href="/">Shop</a><a href="/login">Staff sign-in</a><a href="/security">Security panel</a><a href="/dev/inbox">Dev inbox</a></header>
 <main>
   <div class="note">Demo only. This page stands in for the authenticator app on an analyst's phone, so the
     presenter does not need one. It exists only when <code>SPG_DEMO_MODE</code> is on. The password is not shown
@@ -31,7 +31,7 @@ async function tick() {
   const r = await fetch('/api/dev/authenticator');
   if (!r.ok) { document.getElementById('code').textContent = 'Demo mode is off'; return; }
   const d = await r.json();
-  document.getElementById('who').textContent = d.username;
+  document.getElementById('who').textContent = d.email;
   document.getElementById('code').textContent = d.code;
   document.getElementById('bar').style.width = (d.seconds_left / 30 * 100) + '%';
   document.getElementById('qr').src = d.qr_image;

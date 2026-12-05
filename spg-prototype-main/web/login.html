@@ -12,17 +12,17 @@
   .steps span.on { background:var(--brand-soft); color:var(--brand); }
 </style></head>
 <body>
-<header><b>SPG Staff sign-in</b><a href="/">Shop</a><a href="/analyst">Fraud analyst</a><a href="/verify">Verify a receipt</a></header>
+<header><b>SPG Staff sign-in</b><a href="/">Shop</a><a href="/backoffice">Back office</a><a href="/verify">Verify a receipt</a></header>
 <main><div class="narrow">
   <div class="card">
     <h1>Sign in</h1>
-    <p class="muted">Back-office staff only. Sign-in has two steps: your password, then the 6-digit code from your
+    <p class="muted">Back-office staff only. Sign-in has two steps: your email and password, then the 6-digit code from your
       authenticator app.</p>
     <div class="steps"><span id="s1" class="on">1. Password</span><span id="s2">2. Authenticator code</span></div>
 
     <form id="pw" autocomplete="on">
-      <label for="user">Username</label>
-      <input id="user" name="username" autocomplete="username" value="analyst" required>
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" value="analyst@spg.example" required>
       <label for="pass">Password</label>
       <input id="pass" name="password" type="password" autocomplete="current-password" required>
       <div style="margin-top:16px"><button type="submit" style="width:100%;justify-content:center">Continue</button></div>
@@ -36,30 +36,30 @@
     <div id="msg" class="msg bad" role="alert"></div>
   </div>
   <div class="note" id="demoHelp" style="display:none">
-    <b>Demo:</b> the username is <code>analyst</code>. The password was printed in the terminal when you ran
+    <b>Demo:</b> the email is <code>analyst@spg.example</code>. The password was printed in the terminal when you ran
     <code>run.py</code> (it is also in <code>keys/analyst_password.txt</code>). Your phone's authenticator app is
     stood in for by the <a href="/dev/authenticator" target="_blank">virtual authenticator</a>.
   </div>
 </div></main>
 <script>
 const msg = document.getElementById('msg');
-let challenge = null;
+let pending = null;
 const show = (t) => { msg.textContent = t; msg.classList.add('show'); };
 const post = async (url, body) => {
   const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Something went wrong. Try again.');
+  if (!r.ok) throw new Error((d.error && d.error.message) || 'Something went wrong. Try again.');
   return d;
 };
 // only ever go back to a page on this site
-const dest = () => { const n = new URLSearchParams(location.search).get('next') || '/analyst';
-                     return n.startsWith('/') && !n.startsWith('//') ? n : '/analyst'; };
+const dest = (home) => { const n = new URLSearchParams(location.search).get('next') || home || '/backoffice';
+                         return n.startsWith('/') && !n.startsWith('//') ? n : '/backoffice'; };
 
 document.getElementById('pw').onsubmit = async (e) => {
   e.preventDefault(); msg.classList.remove('show');
   try {
-    const d = await post('/v1/auth/login', {username: user.value, password: pass.value});
-    challenge = d.challenge; pass.value = '';
+    const d = await post('/auth/login', {email: email.value, password: pass.value});
+    pending = d.pending_session; pass.value = '';           // MFA required (pending session)
     document.getElementById('pw').style.display = 'none'; document.getElementById('mfa').style.display = '';
     document.getElementById('s1').className = ''; document.getElementById('s2').className = 'on';
     document.getElementById('code').focus();
@@ -67,7 +67,8 @@ document.getElementById('pw').onsubmit = async (e) => {
 };
 document.getElementById('mfa').onsubmit = async (e) => {
   e.preventDefault(); msg.classList.remove('show');
-  try { await post('/v1/auth/mfa', {challenge, code: document.getElementById('code').value}); location.href = dest(); }
+  try { const d = await post('/auth/mfa', {pending_session: pending, code: document.getElementById('code').value});
+        location.href = dest(d.home); }                      // role home page
   catch (err) { show(err.message); document.getElementById('code').value = ''; }
 };
 fetch('/api/dev/authenticator').then(r => { if (r.ok) document.getElementById('demoHelp').style.display = ''; });

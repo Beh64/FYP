@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Payment outcome</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><b>SPG Secure Checkout</b><a href="/">Shop</a><a href="/backoffice">Back office</a><a href="/security">Security panel</a><a href="/verify">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
+<main>
+  <div class="card">
+    <div class="row"><h1 id="title">Loading...</h1><span id="state" class="badge"></span></div>
+    <div class="amount" id="amount"></div>
+    <div class="muted" id="details"></div>
+    <p id="explain"></p>
+  </div>
+  <div class="card" id="riskCard" style="display:none">
+    <h2>Fraud check</h2>
+    <div class="row"><span class="amount" id="score" style="font-size:28px"></span><span id="band" class="badge"></span></div>
+    <table><thead><tr><th>Reason</th><th>Code</th><th>Points</th></tr></thead><tbody id="reasons"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>What SPG did, step by step</h2>
+    <p class="muted">Each line is the label on the matching arrow of the sequence diagram in the technical
+      documentation, and the number is the number drawn on that arrow. Steps that happen outside SPG (the
+      merchant's redirect, the analyst's clicks) are not listed.</p>
+    <div id="flows"></div>
+  </div>
+  <div class="card" id="receiptCard" style="display:none">
+    <h2>Digitally signed receipt</h2>
+    <p class="muted">SPG signed this receipt with its Ed25519 private key. Anyone can check it with SPG's public key.
+      Changing even one character makes the signature invalid.</p>
+    <pre id="receipt"></pre>
+    <div class="muted">Signature (Ed25519, base64):</div>
+    <pre id="sig"></pre>
+    <div class="row">
+      <button onclick="verify(false)">Verify this receipt</button>
+      <button class="danger" onclick="verify(true)">Change the amount, then verify</button>
+      <a class="btn secondary" href="/verify">Open verify page</a>
+    </div>
+    <div id="vmsg" class="msg"></div>
+  </div>
+</main>
+<script>
+const pid = location.pathname.split('/')[2];
+let data, timer;
+const money = (c) => 'S$' + (c / 100).toFixed(2);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const TEXT = {   // what the customer sees for each state (tech doc 6.7)
+  SUCCEEDED: ['Payment successful', 'ok', 'The acquirer approved the payment. Your receipt is signed and has been emailed.'],
+  REFUNDED: ['Payment refunded', 'warn', 'The full amount was refunded.'],
+  HELD: ['Payment under review', 'warn', 'A fraud analyst will check this payment. Nothing has been charged. You will be emailed when it is decided.'],
+  REQUIRES_ACTION: ['Verification needed', 'warn', 'Go back to the checkout and enter the code we emailed you.'],
+  PROCESSING: ['Processing', 'warn', 'The payment has been sent to the bank.'],
+  UNKNOWN: ['Still confirming', 'warn', 'Still confirming. Do not pay again. We are checking the final result with the bank and will email you.'],
+  FAILED: ['Payment declined', 'bad', 'The bank declined the payment. Nothing was charged. Try another card.'],
+  BLOCKED: ['Payment could not be completed', 'bad', 'Nothing was charged.'],
+  EXPIRED: ['Payment expired', 'bad', 'This checkout was not completed in time. Nothing was charged.'],
+  CREATED: ['Waiting for payment', 'warn', 'Go back to the checkout to pay.'],
+};
+
+function render() {
+  const d = data, [title, cls, text] = TEXT[d.state] || [d.state, '', ''];
+  document.getElementById('title').textContent = title;
+  const s = document.getElementById('state'); s.textContent = d.state; s.className = 'badge ' + cls;
+  document.getElementById('amount').textContent = money(d.amount_cents);
+  document.getElementById('details').textContent = [d.merchant, d.order_ref,
+      d.card || (d.method === 'paynow' ? 'PayNow' : ''), d.auth_code ? 'auth ' + d.auth_code : '',
+      d.refunded_cents ? 'refunded ' + money(d.refunded_cents) : ''].filter(Boolean).join(' · ');
+  document.getElementById('explain').textContent = text + (d.decline_reason ? ` (reason: ${d.decline_reason})` : '');
+  if (d.risk) {
+    document.getElementById('riskCard').style.display = '';
+    document.getElementById('score').textContent = d.risk.score + ' / 100';
+    const b = document.getElementById('band'); b.textContent = d.risk.band.replace('_', '-');
+    b.className = 'badge ' + ({ALLOW: 'ok', STEP_UP: 'warn', HOLD: 'warn', BLOCK: 'bad'}[d.risk.band] || '');
+    document.getElementById('reasons').innerHTML = d.risk.reasons.map(r =>
+      `<tr><td>${esc(r.label)}</td><td class="mono">${esc(r.code)}</td><td>${r.points}</td></tr>`).join('');
+  }
+  // group the steps by figure, in the order the TD numbers them
+  const groups = {};
+  for (const t of d.trace) (groups[t.fig === null ? 'other' : t.fig] ||= []).push(t);
+  const names = d.figures || {};
+  document.getElementById('flows').innerHTML = Object.keys(groups).map(k => {
+    const title = k === 'other' ? 'Other steps (not drawn in a figure)' : `Figure ${k}: ${esc(names[k] || '')}`;
+    return `<h2 style="margin-top:18px;font-size:15px">${title}</h2><ol class="trace">` +
+      groups[k].map(t => `<li data-n="${t.step ?? '•'}">${esc(t.text)}</li>`).join('') + '</ol>';
+  }).join('');
+  if (d.receipt) {
+    document.getElementById('receiptCard').style.display = '';
+    document.getElementById('receipt').textContent = JSON.stringify(d.receipt, null, 2);
+    document.getElementById('sig').textContent = d.receipt_signature;
+    localStorage.setItem('lastReceipt', JSON.stringify({receipt: d.receipt, signature: d.receipt_signature}));
+  }
+}
+
+async function load() {
+  const r = await fetch(`/checkout/${pid}/status`);
+  data = await r.json();
+  if (!r.ok) { document.getElementById('title').textContent = data.error.message; return; }
+  render();
+  // UNKNOWN, PROCESSING and a payment still being finished resolve on their own: keep looking
+  clearTimeout(timer);
+  if (['UNKNOWN', 'PROCESSING'].includes(data.state)) timer = setTimeout(load, 3000);
+}
+load();
+
+async function verify(tamper) {
+  const receipt = structuredClone(data.receipt);
+  if (tamper) receipt.amount_cents = 1;      // pretend someone edited the receipt to S$0.01
+  const r = await (await fetch('/v1/receipts/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({receipt, signature: data.receipt_signature})})).json();
+  const m = document.getElementById('vmsg');
+  m.className = 'msg show ' + (r.valid ? 'ok' : 'bad');
+  m.textContent = (tamper ? 'Amount changed to S$0.01. ' : '') + r.message;
+}
+</script>
+<script>fetch('/api/config').then(r => r.json()).then(c => document.querySelectorAll('.bankLink').forEach(a => a.href = c.bank_app_url));</script>
+</body></html>
