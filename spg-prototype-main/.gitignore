@@ -1,0 +1,7 @@
+# Never commit keys or databases
+keys/
+data/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

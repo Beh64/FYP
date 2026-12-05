@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Verify a receipt</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><b>SPG Receipts</b><a href="/">Shop</a><a href="/analyst">Fraud analyst</a><a href="/security">Security panel</a><a href="/verify" aria-current="page">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
+<main>
+  <div class="card">
+    <h1>Verify a receipt</h1>
+    <p class="muted">Paste a receipt and its signature. SPG checks the Ed25519 signature with its public key
+      (<a href="/v1/receipts/public_key">view public key</a>). Try editing the amount and verifying again.</p>
+    <label class="muted">Receipt (JSON)</label>
+    <textarea id="receipt"></textarea>
+    <label class="muted">Signature (base64)</label>
+    <textarea id="sig" style="min-height:60px"></textarea>
+    <div class="row" style="margin-top:10px"><button onclick="verify()">Verify</button>
+      <button class="secondary" onclick="loadLast()">Load my last receipt</button></div>
+    <div id="msg" class="msg"></div>
+  </div>
+</main>
+<script>
+function loadLast() {
+  const last = JSON.parse(localStorage.getItem('lastReceipt') || 'null');
+  if (!last) return alert('No receipt yet: buy something first.');
+  document.getElementById('receipt').value = JSON.stringify(last.receipt, null, 2);
+  document.getElementById('sig').value = last.signature;
+}
+async function verify() {
+  const m = document.getElementById('msg');
+  let receipt;
+  try { receipt = JSON.parse(document.getElementById('receipt').value); }
+  catch { m.className = 'msg show bad'; m.textContent = 'The receipt is not valid JSON.'; return; }
+  const r = await (await fetch('/v1/receipts/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({receipt, signature: document.getElementById('sig').value.trim()})})).json();
+  m.className = 'msg show ' + (r.valid ? 'ok' : 'bad');
+  m.textContent = r.message;
+}
+if (localStorage.getItem('lastReceipt')) loadLast();
+</script>
+<script>fetch('/api/config').then(r => r.json()).then(c => document.querySelectorAll('.bankLink').forEach(a => a.href = c.bank_app_url));</script>
+</body></html>

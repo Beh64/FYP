@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Card fields</title>
+<style>
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px 18px; font:15px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; color:#0f172a; }
+  label { display:block; font-size:13px; font-weight:600; color:#334155; margin-bottom:6px; }
+  input { width:100%; padding:11px 13px; border:1px solid #cbd5e1; border-radius:10px; font:inherit; font-size:16px;
+          margin-bottom:14px; transition:border-color .15s, box-shadow .15s; }
+  input:focus { outline:none; border-color:#2952e3; box-shadow:0 0 0 3px #c7d2fe; }
+  input::placeholder { color:#94a3b8; }
+  .two { display:flex; gap:12px; } .two div { flex:1; }
+  .lock { font-size:12.5px; font-weight:600; color:#15803d; }
+</style></head>
+<body>
+  <label for="pan">Card number</label>
+  <input id="pan" inputmode="numeric" autocomplete="cc-number" placeholder="4242 4242 4242 4242" maxlength="23">
+  <div class="two">
+    <div><label for="exp">Expiry (MM/YY)</label><input id="exp" autocomplete="cc-exp" placeholder="12/30" maxlength="5"></div>
+    <div><label for="cvc">Security code</label><input id="cvc" inputmode="numeric" autocomplete="cc-csc" placeholder="123" maxlength="4"></div>
+  </div>
+  <div class="lock">&#128274; Served by spg-vault. Encrypted with AES-256-GCM before it is stored.</div>
+<script>
+const PARENT = "{{API_ORIGIN}}";   // filled in by the vault; the only page allowed to talk to these fields
+
+window.addEventListener('message', async (event) => {
+  if (event.origin !== PARENT || event.data.type !== 'tokenise') return;
+  const reply = (msg) => window.parent.postMessage(msg, PARENT);
+  const r = await fetch('/tokens', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({pan: pan.value, exp: exp.value, cvc: cvc.value})});
+  const d = await r.json();
+  if (!r.ok) return reply({type: 'error', message: typeof d.detail === 'string' ? d.detail : 'Please check the card details.'});
+  pan.value = exp.value = cvc.value = '';              // nothing sensitive left on screen
+  reply({type: 'token', token: d.token, last4: d.last4, brand: d.brand});
+});
+</script>
+</body></html>

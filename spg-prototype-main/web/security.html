@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SPG security panel</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><b>SPG Security panel</b><a href="/">Shop</a><a href="/analyst">Fraud analyst</a><a href="/security" aria-current="page">Security panel</a><a href="/verify">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
+<main>
+  <div class="note">This page is for the demo. It shows what is really stored and lets you play the attacker:
+    edit a database directly and watch SPG detect it.</div>
+  <br>
+  <div class="card">
+    <h2>1. Simulated Bank: accounts and double-entry ledger</h2>
+    <p class="muted">Available = balance - reserved (held). Every money movement is a ledger transaction with two entries
+      that sum to zero, so money is never created or destroyed. The check replays the ledger against every balance.</p>
+    <table><thead><tr><th>Account</th><th>Owner</th><th>Balance</th><th>Reserved (held)</th><th>Available</th></tr></thead>
+      <tbody id="accounts"></tbody></table><br>
+    <div class="row"><span id="ledgerCheck" class="badge"></span>
+      <button class="danger" onclick="act('/api/demo/tamper/ledger')">Add S$500 to Alice in the bank DB</button></div><br>
+    <table><thead><tr><th>Ledger txn</th><th>Type</th><th>Payment</th><th>Entries (debit -, credit +)</th></tr></thead>
+      <tbody id="ledger"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>2. Card vault: what is stored</h2>
+    <p class="muted">No card number is stored in plain text. Each card is encrypted with AES-256-GCM under its own data
+      key, and that data key is wrapped (encrypted) with the master key. Only the last 4 digits are kept readable.</p>
+    <table><thead><tr><th>Token</th><th>Card</th><th>Ciphertext</th><th>Wrapped data key</th><th>Key</th></tr></thead>
+      <tbody id="vault"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>3. Payment checksums (integrity MAC)</h2>
+    <p class="muted">Each payment row carries an HMAC-SHA256 checksum. If someone changes the row without the key,
+      the checksum no longer matches and SPG refuses to act on it.</p>
+    <table><thead><tr><th>Payment</th><th>Amount</th><th>Method</th><th>Status</th><th>Checksum</th><th>Check</th><th></th></tr></thead>
+      <tbody id="payments"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>4. Audit log (SHA-256 hash chain)</h2>
+    <p class="muted">Every entry stores the hash of the entry before it. Editing any old entry breaks the chain from that point.</p>
+    <div class="row"><span id="chain" class="badge"></span>
+      <button class="danger" onclick="act('/api/demo/tamper/audit')">Edit the first audit entry</button></div>
+    <br>
+    <table><thead><tr><th>#</th><th>Actor</th><th>Action</th><th>Hash</th></tr></thead><tbody id="events"></tbody></table>
+  </div>
+  <div class="card">
+    <h2>5. Webhooks sent to the merchant (Ed25519-signed)</h2>
+    <table><thead><tr><th>Event</th><th>Payment</th><th>Delivery</th><th>Signature</th></tr></thead><tbody id="hooks"></tbody></table>
+  </div>
+  <div class="row"><button class="secondary" onclick="if (confirm('Delete all demo payments, cards and audit entries, and reset bank balances?')) act('/api/demo/reset')">Reset demo data</button></div>
+</main>
+<script>
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const short = (s, n = 24) => esc(String(s).slice(0, n)) + '…';
+const money = (c) => (c < 0 ? '-' : '') + 'S$' + (Math.abs(c) / 100).toFixed(2);
+const badge = (ok, yes, no) => `<span class="badge ${ok ? 'ok' : 'bad'}">${ok ? yes : no}</span>`;
+
+async function load() {
+  const d = await (await fetch('/api/security')).json();
+  document.getElementById('accounts').innerHTML = d.accounts.map(a =>
+    `<tr><td class="mono">${esc(a.id)}</td><td>${esc(a.name)}</td><td>${money(a.balance_cents)}</td>
+     <td>${money(a.reserved_cents)}</td><td>${money(a.available_cents)}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">Bank not reachable</td></tr>';
+  const lc = d.ledger.check, el0 = document.getElementById('ledgerCheck');
+  el0.className = 'badge ' + (lc.ok ? 'ok' : 'bad');
+  el0.textContent = lc.ok ? `Ledger balanced, money conserved (total ${money(lc.total_cents)})`
+    : `LEDGER MISMATCH: ${lc.accounts_not_matching_ledger} account(s) don't match the ledger; total ${money(lc.total_cents ?? 0)} vs ${money(lc.opening_cents ?? 0)}`;
+  document.getElementById('ledger').innerHTML = d.ledger.txns.map(t =>
+    `<tr><td class="mono">${esc(t.id)}</td><td>${esc(t.type)}</td><td class="mono">${esc(t.payment_ref)}</td>
+     <td>${t.entries.map(e => esc(e.account_id) + ' ' + money(e.amount_cents)).join('<br>')}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No money has moved yet</td></tr>';
+  document.getElementById('vault').innerHTML = d.vault.map(v =>
+    `<tr><td class="mono">${esc(v.token)}</td><td>${esc(v.brand)} ****${esc(v.last4)}</td>
+     <td class="mono">${short(v.ciphertext, 32)}</td><td class="mono">${short(v.wrapped_dek)}</td><td>${esc(v.kek_version)}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">No cards yet</td></tr>';
+  document.getElementById('payments').innerHTML = d.payments.map(p =>
+    `<tr><td class="mono">${esc(p.id)}</td><td>${money(p.amount_cents)}</td><td>${esc(p.method || '')}</td><td>${esc(p.status)}</td>
+     <td class="mono">${short(p.integrity_mac, 16)}</td><td>${badge(p.integrity_ok, 'valid', 'TAMPERED')}</td>
+     <td><button class="danger" onclick="act('/api/demo/tamper/payment/${esc(p.id)}')">Edit amount in DB</button></td></tr>`).join('')
+    || '<tr><td colspan="7" class="muted">No payments yet</td></tr>';
+  const c = d.audit, el = document.getElementById('chain');
+  el.className = 'badge ' + (c.ok ? 'ok' : 'bad');
+  el.textContent = c.ok ? `Chain intact (${c.entries} entries)` : `Chain BROKEN at entry #${c.first_broken_seq}`;
+  document.getElementById('events').innerHTML = d.events.map(e =>
+    `<tr><td>${e.seq}</td><td>${esc(e.actor)}</td><td>${esc(e.action)}</td><td class="mono">${short(e.hash, 20)}</td></tr>`).join('');
+  document.getElementById('hooks').innerHTML = d.webhooks.map(w =>
+    `<tr><td>${esc(w.event)}</td><td class="mono">${esc(w.payment_id)}</td><td>${esc(w.status)}</td>
+     <td class="mono">${short(w.signature, 20)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None yet</td></tr>';
+}
+async function act(url) { await fetch(url, {method: 'POST'}); load(); }
+load();
+</script>
+<script>fetch('/api/config').then(r => r.json()).then(c => document.querySelectorAll('.bankLink').forEach(a => a.href = c.bank_app_url));</script>
+</body></html>
