@@ -9,9 +9,8 @@ It is not the final product (no React/Vite, PostgreSQL, Redis or Docker yet; see
 [How this differs from the technical documentation](#how-this-differs-from-the-technical-documentation)).
 No real money and no real cards: the bank is a simulator we wrote, and only the test cards below work.
 
-**Current version:** [v0.2.0 – Follows the team technical documentation](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.2.0)
-· [All releases](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases)
-· [Task board](https://github.com/users/yeeeeeeeeeeettt/projects/2)
+**Repository:** [github.com/Beh64/FYP](https://github.com/Beh64/FYP), in the `spg-prototype-main/` folder
+· [Version history](#version-history)
 
 ## Contents
 
@@ -24,22 +23,22 @@ No real money and no real cards: the bank is a simulator we wrote, and only the 
 - [Security features](#what-each-security-feature-is-and-where-it-is)
 - [How this differs from the technical documentation](#how-this-differs-from-the-technical-documentation)
 - [Working on the code](#working-on-the-code)
-- [Releases](#releases)
+- [Version history](#version-history)
 
 ## Run it
 
 You need **Git** and **Python 3.11 or newer** (check with `python --version`; on Mac/Linux it may be `python3`).
-It works from any folder: all commands below are run from inside the project folder, wherever you cloned it.
+It works from any folder: all commands below are run from inside the `spg-prototype-main` folder, wherever you cloned it.
 
 ### 1. Get the code (once)
 
 ```bash
-git clone https://github.com/yeeeeeeeeeeettt/spg-prototype.git
-cd spg-prototype
+git clone https://github.com/Beh64/FYP.git
+cd FYP/spg-prototype-main
 ```
 
-No Git? Download the **Source code (zip)** from the [latest release](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/latest),
-unzip it and open a terminal in that folder. (You won't get updates with `git pull` this way.)
+No Git? On the [repository page](https://github.com/Beh64/FYP) choose **Code → Download ZIP**, unzip it and open a
+terminal in the `spg-prototype-main` folder. (You won't get updates with `git pull` this way.)
 
 ### 2. Set up and start
 
@@ -258,27 +257,23 @@ documentation (TD). Be ready to say this when asked.
 
 ## Working on the code
 
-1. Pick an issue on the board, assign yourself and move it to **In Progress**.
-2. Make a branch for it: `git switch -c 6-paynow` (issue number + short name).
-3. Commit small steps. Run the tests before pushing.
-4. `git push -u origin 6-paynow`, then open a **pull request** on GitHub. Write `Closes #6` in the description
-   so the issue closes when it is merged.
-5. Someone else in the team reviews and merges it. Don't push straight to `main`.
+1. Make a branch for the change: `git switch -c fix/short-name`.
+2. Commit small steps. Run the tests before pushing.
+3. `git push -u origin fix/short-name`, then open a **pull request** into `main` on GitHub and describe what changed
+   and how you checked it.
+4. Review and merge it. Don't push straight to `main`.
 
 Rules for this repo:
 - Never commit `keys/`, `data/`, `.venv/` or real card numbers.
 - Keep all cryptography in `common/crypto.py`; don't add MD5, SHA-1 or home-made crypto.
 - Add or update a test in `tests/` for every security feature you change.
 
-## Releases
+## Version history
 
-Each working milestone gets a release so we can show progress and anyone can download that exact version.
+Earlier versions were built by the team in their own working repository. This repository holds the finalised prototype.
 
 | Version | Date | What's in it |
 |---|---|---|
 | Unreleased | 5 Dec 2026 | Analyst sign-in with Argon2id + TOTP; expiry sweeper and 5-minute step-up code; idempotent refunds that cannot race; receipt card details taken from the vault; declined attempts count towards velocity; plain-language fraud reasons; demo-only routes switchable off; security headers; virtualenvs removed from the repo; 77 tests |
-| [v0.2.0](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.2.0) | 4 Dec 2026 | Follows the team technical documentation: double-entry ledger bank, fraud scoring with step-up and analyst review, PayNow QR with a mock banking app, refunds, Ed25519 webhooks, refreshed page design, 49 tests |
-| [v0.1.0](https://github.com/yeeeeeeeeeeettt/spg-prototype/releases/tag/v0.1.0) | 4 Dec 2026 | First security prototype: card vault, signed requests, checksums, signed receipts, audit log, security panel, 20 tests |
-
-To make the next release: on GitHub open **Releases → Draft a new release**, create a new tag (for example `v0.2.0`),
-click **Generate release notes**, then **Publish**. Add a row to the table above.
+| v0.2.0 | 4 Dec 2026 | Follows the team technical documentation: double-entry ledger bank, fraud scoring with step-up and analyst review, PayNow QR with a mock banking app, refunds, Ed25519 webhooks, refreshed page design, 49 tests |
+| v0.1.0 | 4 Dec 2026 | First security prototype: card vault, signed requests, checksums, signed receipts, audit log, security panel, 20 tests |
