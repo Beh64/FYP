@@ -1,0 +1,50 @@
+[C1] As a customer, I want to register an account with my email and a strong password, so that I can manage my payments securely.
+[C2] As a customer, I want to set up multi-factor authentication (e.g. passkey), so that my account is protected even if my password is stolen.
+[C3] As a customer, I want to sign in with my password and a second factor, so that only I can access my account.
+[C4] As a customer, I want to reset my password through a secure, verified process, so that I can recover access without risk of account takeover.
+[C5] As a customer, I want to pay on a secure, clearly branded checkout page where my card details are never shown to the merchant, so that my sensitive data is protected.
+[C6] As a customer, I want a fast checkout with no extra steps when my payment is clearly low risk, so that I am not slowed down unnecessarily.
+[C7] As a customer, I want to complete a step-up verification only when my payment looks risky, so that security scales with the actual risk.
+[C8] As a customer, I want a clear outcome and a plain-language explanation when a payment is approved, declined or held, so that I always know what happened and what to do next.
+[C9] As a customer, I want to receive a digitally signed receipt and view my past transactions, so that I have verifiable proof and a record of my payments.
+[C10] As a customer, I want to review my active sessions and have my session time out after inactivity, so that my account is not left open on a shared device.
+[G1] As a guest, I want to pay for a purchase without creating an account, so that I can check out quickly as a one-time buyer.
+[G2] As a guest, I want the same secure checkout and encryption as a registered customer, so that my card data is equally protected.
+[G3] As a guest, I want my card details entered in a protected field and never shown to the merchant, so that my sensitive data is not exposed.
+[G4] As a guest, I want to complete step-up verification if my payment is flagged as risky, so that a genuine payment can still go through.
+[G5] As a guest, I want a clear outcome message when my payment is approved, declined or held, so that I understand the result.
+[G6] As a guest, I want to receive a verifiable receipt by email, so that I have proof of payment even without an account.
+[G7] As a guest, I want to enter my email so my receipt and any updates can reach me, so that I stay informed about my purchase.
+[G8] As a guest, I want the option to create an account after paying, so that I can save my details for next time if I choose to.
+[G9] As a guest, I want assurance that my data is handled under data-protection rules, so that my privacy is respected even as a one-time payer.
+[G10] As a guest, I want a simple way to see refund or dispute options for my purchase, so that I can resolve problems without an account.
+[M1] As a merchant, I want to apply for a merchant account and complete onboarding, so that only verified businesses can accept payments through SPG.
+[M2] As a merchant, I want to sign in securely with multi-factor authentication, so that only authorised staff can access my account.
+[M3] As a merchant, I want to generate, rotate and revoke API keys, so that I can connect my store securely and protect it if a key is compromised.
+[M4] As a merchant, I want to integrate a hosted checkout through a documented API, so that I can accept card payments without handling card data myself.
+[M5] As a merchant, I want to send a signed payment request with the order amount, so that the gateway can confirm the request is genuine and unaltered.
+[M6] As a merchant, I want to view, search and filter all my transactions and their outcomes on a dashboard, so that I can track payments, refunds and declines.
+[M7] As a merchant, I want a clear, recorded reason for every fraud decision on my transactions, so that I understand why a payment was allowed, held or blocked.
+[M8] As a merchant, I want to configure and safely test my own fraud rules and risk thresholds, so that screening fits my business without blocking genuine customers.
+[M9] As a merchant, I want to issue full or partial refunds and receive signed webhooks on final outcomes, so that I can resolve requests and keep order status accurate.
+[M10] As a merchant, I want to assign roles to my team and view my security posture on a dashboard, so that staff have appropriate access and I can tell my account is well protected.
+[F1] As a fraud analyst, I want to sign in with multi-factor authentication, so that access to sensitive review tools is restricted to authorised staff.
+[F2] As a fraud analyst, I want to see a queue of payments held for review, so that I can focus on the transactions that need a decision.
+[F3] As a fraud analyst, I want the queue prioritised by risk score or value, so that I handle the most important cases first.
+[F4] As a fraud analyst, I want to see the risk score and the specific reasons behind it for each held payment, so that I can make an informed decision.
+[F5] As a fraud analyst, I want to view the related transaction details and history, so that I have the full context before deciding.
+[F6] As a fraud analyst, I want to approve or reject a held payment, so that genuine customers are not blocked and fraud is stopped.
+[F7] As a fraud analyst, I want to add a note explaining my decision, so that the reasoning is recorded for accountability and future reference.
+[F8] As a fraud analyst, I want every review decision written to a tamper-evident audit log, so that there is an accountable trail of who decided what and when.
+[F9] As a fraud analyst, I want to review how existing fraud rules are performing, so that I can identify rules that block too much or too little.
+[F10] As a fraud analyst, I want to propose or adjust fraud rules and flag patterns for monitoring, so that screening keeps pace with new fraud.
+[A1] As an administrator, I want to sign in with multi-factor authentication to a restricted admin console, so that platform-wide controls are protected.
+[A2] As an administrator, I want to create, suspend and manage user accounts, so that access reflects who should be using the system.
+[A3] As an administrator, I want to assign and change roles, so that each user has only the permissions appropriate to their role.
+[A4] As an administrator, I want to review and approve merchant onboarding, so that only verified merchants can process payments.
+[A5] As an administrator, I want to suspend a merchant or user account if misuse is detected, so that I can protect the platform.
+[A6] As an administrator, I want to view and verify the integrity of a tamper-evident audit log, so that I can investigate issues and prove records are unaltered.
+[A7] As an administrator, I want to monitor the health, performance and security status of the system, so that I can act quickly if something goes wrong.
+[A8] As an administrator, I want to manage the fraud engine's default rules and thresholds, so that sensible protection applies across the whole platform.
+[A9] As an administrator, I want to manage encryption keys through a key management process, so that cryptographic material is handled safely.
+[A10] As an administrator, I want to configure data-retention periods and generate compliance reports, so that data is kept only as long as needed and audits are supported.
