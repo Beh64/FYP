@@ -10,7 +10,7 @@
   .qr { display:flex; gap:20px; align-items:flex-start; flex-wrap:wrap; }
   .qr img { width:230px; height:230px; border:1px solid var(--line); border-radius:12px; padding:8px; background:#fff; }
   .otp { font-size:24px; letter-spacing:8px; width:190px; padding:10px 14px; text-align:center; font-family:var(--mono); }
-  .secure { display:flex; align-items:center; gap:6px; color:var(--ok); font-size:12.5px; font-weight:600; margin-top:16px; }
+  #email { width:100%; max-width:420px; }
 </style></head>
 <body>
 <header><b>SPG Secure Checkout</b><a href="/security">Security panel</a></header>
@@ -24,6 +24,9 @@
   </div>
 
   <div class="card" id="payCard">
+    <label for="email" style="margin-top:0">Email for your receipt and verification code</label>
+    <input id="email" type="email" autocomplete="email" placeholder="you@example.com">
+    <div style="height:14px"></div>
     <div class="tabs"><button id="tabCard" class="on" onclick="tab('card')">Card</button>
       <button id="tabQr" onclick="tab('qr')">PayNow QR</button></div>
 
@@ -32,18 +35,19 @@
         to the vault and is encrypted there; this page and spg-api only ever receive a token.</p>
       <iframe class="vault" id="vault" title="Card fields"></iframe>
       <button id="pay" disabled style="width:100%;justify-content:center;margin-top:16px;padding:13px">Pay</button>
-      <div class="muted" style="margin-top:12px">Test cards: 4242 4242 4242 4242 (Alice, S$5,000) &middot; 5555 5555 5555 4444 (Bob, S$50)
-          &middot; 4000 0000 0000 0002 (blocked by bank)</div>
+      <div class="muted" style="margin-top:12px">Test cards: 4242 4242 4242 4242 &middot; 5555 5555 5555 4444 (approves up to S$50)
+          &middot; 4000 0000 0000 0002 (declined) &middot; 4000 0000 0000 0119 (the acquirer does not answer in time)</div>
     </div>
 
     <div id="qrPane" style="display:none">
       <p class="muted">Scan with your banking app. The QR is an SGQR / EMVCo payload with a CRC-16 checksum; the bank
-        sends SPG a signed confirmation. No card is involved.</p>
+        sends SPG a signed confirmation. No card is involved. PayNow is offered only for low-risk payments.</p>
       <button id="showQr" onclick="showQr()">Show PayNow QR</button>
       <div class="qr" id="qrBox" style="display:none;margin-top:14px">
         <img id="qrImg" alt="PayNow QR code">
         <div style="flex:1;min-width:260px">
-          <div class="muted">Payload (what the QR contains):</div>
+          <div class="muted">QR code expires in <b id="countdown"></b></div>
+          <div class="muted" style="margin-top:10px">Payload (what the QR contains):</div>
           <pre id="qrPayload"></pre>
           <a class="btn" id="bankBtn" target="_blank">Open mock banking app</a>
           <p class="muted" id="qrWait">Waiting for the bank to confirm...</p>
@@ -55,48 +59,49 @@
 
   <div class="card" id="stepCard" style="display:none">
     <h2>Confirm it's you</h2>
-    <p class="muted">This payment looks unusual (risk score <b id="score"></b>), so SPG needs a second factor before any
-      money moves. Your funds are on hold, not taken.</p>
-    <div class="note" id="devEmail"></div><br>
-    <div class="row"><input class="otp" id="otp" maxlength="6" inputmode="numeric" placeholder="000000">
+    <p class="muted">This payment needs an extra check before it goes to the bank. We emailed a 6-digit code to
+      <b id="sentTo"></b>. It works for 5 minutes and you have 3 tries.</p>
+    <div class="note" id="inboxHint" style="display:none">Demo: the email is in the
+      <a href="/dev/inbox" target="_blank">dev inbox</a> (the stand-in for your mailbox).</div>
+    <div class="row"><input class="otp" id="otp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="000000">
       <button onclick="sendOtp()">Verify and pay</button></div>
     <div id="otpMsg" class="msg bad"></div>
   </div>
 </main>
 <script>
-const pid = location.pathname.split('/').pop();
-let session, vaultOrigin, poll;
+const S = {{SPG_SESSION}};   // filled in by spg-api: the amount is bound in the signed session token
+const pid = S.id, vaultOrigin = S.vault_origin;
+let poll, clock;
+const $ = (id) => document.getElementById(id);
+const msgOf = (d) => (d && d.error && d.error.message) || 'Something went wrong. Please try again.';
 
-function fail(text, el = 'msg') { const m = document.getElementById(el); m.textContent = text; m.classList.add('show');
-                                  document.getElementById('pay').disabled = false; }
+function fail(text, el = 'msg') { const m = $(el); m.textContent = text; m.classList.add('show'); $('pay').disabled = false; }
 function tab(which) {
-  document.getElementById('cardPane').style.display = which === 'card' ? '' : 'none';
-  document.getElementById('qrPane').style.display = which === 'qr' ? '' : 'none';
-  document.getElementById('tabCard').className = which === 'card' ? 'on' : '';
-  document.getElementById('tabQr').className = which === 'qr' ? 'on' : '';
+  $('cardPane').style.display = which === 'card' ? '' : 'none';
+  $('qrPane').style.display = which === 'qr' ? '' : 'none';
+  $('tabCard').className = which === 'card' ? 'on' : '';
+  $('tabQr').className = which === 'qr' ? 'on' : '';
 }
-function done(status) { location.href = '/result/' + pid; }
+function done() { location.href = `/checkout/${pid}/outcome`; }
+const emailOk = () => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('email').value.trim());
 
-(async () => {
-  const r = await fetch('/api/checkout/' + pid);
-  const d = await r.json();
-  if (!r.ok) return fail(d.detail);
-  session = d; vaultOrigin = d.vault_origin;
-  document.getElementById('merchant').textContent = d.merchant;
-  document.getElementById('order').textContent = d.order_ref;
-  document.getElementById('amount').textContent = 'S$' + (d.amount_cents / 100).toFixed(2);
-  if (!d.methods.includes('paynow_qr')) document.getElementById('tabQr').style.display = 'none';
-  if (d.status !== 'created') return done(d.status);
-  document.getElementById('vault').src = vaultOrigin + '/fields';
-  document.getElementById('pay').disabled = false;
-  document.getElementById('pay').textContent = 'Pay S$' + (d.amount_cents / 100).toFixed(2);
-})();
+$('merchant').textContent = S.merchant;
+$('order').textContent = S.order_ref;
+$('amount').textContent = 'S$' + (S.amount_cents / 100).toFixed(2);
+if (!S.payment_methods.includes('paynow')) $('tabQr').style.display = 'none';
+if (S.state !== 'CREATED') done();
+else {
+  $('vault').src = vaultOrigin + '/fields';
+  $('pay').disabled = false;
+  $('pay').textContent = 'Pay S$' + (S.amount_cents / 100).toFixed(2);
+}
 
 // ---------- card
-document.getElementById('pay').onclick = () => {
-  document.getElementById('pay').disabled = true;
-  document.getElementById('msg').classList.remove('show');
-  document.getElementById('vault').contentWindow.postMessage({type: 'tokenise'}, vaultOrigin);  // only to the vault
+$('pay').onclick = () => {
+  $('msg').classList.remove('show');
+  if (!emailOk()) return fail('Please enter your email address first.');
+  $('pay').disabled = true;
+  $('vault').contentWindow.postMessage({type: 'tokenise'}, vaultOrigin);  // only to the vault
 };
 
 window.addEventListener('message', async (event) => {
@@ -104,46 +109,54 @@ window.addEventListener('message', async (event) => {
   const m = event.data;
   if (m.type === 'error') return fail(m.message);
   if (m.type !== 'token') return;
-  const r = await fetch(`/v1/payments/${pid}/card`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_token: session.session_token, card_token: m.token, last4: m.last4, brand: m.brand})});
+  const r = await fetch(`/checkout/${pid}/confirm`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_token: S.session_token, card_token: m.token, email: $('email').value.trim()})});
   const d = await r.json();
-  if (r.status === 402) return done();
-  if (!r.ok) return fail(d.detail);
-  if (d.status === 'requires_action') return stepUp(d);
+  if (!r.ok) return fail(msgOf(d));
+  if (d.state === 'REQUIRES_ACTION') return stepUp();
   done();
 });
 
-function stepUp(d) {
-  document.getElementById('payCard').style.display = 'none';
-  document.getElementById('stepCard').style.display = '';
-  document.getElementById('score').textContent = d.risk.score + '/100';
-  document.getElementById('devEmail').innerHTML = 'Sandbox "email": your verification code is <b>' + d.dev_otp +
-      '</b>. (A real system emails or texts it; it is never shown on screen.)';
-  document.getElementById('otp').focus();
+function stepUp() {
+  $('payCard').style.display = 'none';
+  $('stepCard').style.display = '';
+  $('sentTo').textContent = $('email').value.trim();
+  if (S.demo) $('inboxHint').style.display = '';
+  $('otp').focus();
 }
 async function sendOtp() {
-  const r = await fetch(`/v1/payments/${pid}/stepup`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_token: session.session_token, otp: document.getElementById('otp').value})});
+  const r = await fetch(`/checkout/${pid}/verify`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_token: S.session_token, code: $('otp').value})});
   const d = await r.json();
-  if (!r.ok) return fail(d.detail, 'otpMsg');
+  if (!r.ok) {
+    if (d.error && d.error.code === 'code_expired') return done();
+    return fail(msgOf(d), 'otpMsg');
+  }
   done();
 }
 
 // ---------- PayNow
 async function showQr() {
-  const r = await fetch(`/v1/paynow/${pid}/qr`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_token: session.session_token})});
+  const r = await fetch(`/checkout/${pid}/paynow`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({session_token: S.session_token, email: $('email').value.trim() || null})});
   const d = await r.json();
-  if (!r.ok) return fail(d.detail);
-  document.getElementById('showQr').style.display = 'none';
-  document.getElementById('qrBox').style.display = '';
-  document.getElementById('qrImg').src = d.qr_image;
-  document.getElementById('qrPayload').textContent = d.qr_payload;
-  document.getElementById('bankBtn').href = d.bank_app_url + '?payload=' + encodeURIComponent(d.qr_payload);
+  if (!r.ok) return fail(msgOf(d));
+  $('showQr').style.display = 'none';
+  $('qrBox').style.display = '';
+  $('qrImg').src = d.qr_image;
+  $('qrPayload').textContent = d.qr_payload;
+  $('bankBtn').href = d.bank_app_url + '?payload=' + encodeURIComponent(d.qr_payload);
+  const until = Date.parse(d.expires_at);
+  clearInterval(clock);
+  clock = setInterval(() => {                           // QR code + countdown
+    const s = Math.max(0, Math.round((until - Date.now()) / 1000));
+    $('countdown').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    if (s === 0) clearInterval(clock);
+  }, 500);
   clearInterval(poll);
-  poll = setInterval(async () => {       // server-confirmed status only, never trust a redirect
-    const s = await (await fetch('/api/payments/' + pid)).json();
-    if (s.status !== 'created' && s.status !== 'authorised') { clearInterval(poll); done(); }
+  poll = setInterval(async () => {       // the browser polls status: never trust a redirect
+    const s = await (await fetch(`/checkout/${pid}/status`)).json();
+    if (s.state !== 'CREATED') { clearInterval(poll); done(); }
   }, 2000);
 }
 </script>

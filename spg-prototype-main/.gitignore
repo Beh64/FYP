@@ -2,6 +2,13 @@
 keys/
 data/
 .venv/
+venv/
+env/
+# Virtual environments made on team laptops (these were committed by mistake once)
+Apple/
+Silicon/
+path/
+\#/
 __pycache__/
 .pytest_cache/
 *.pyc

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SPG virtual authenticator</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .big { font-size:46px; letter-spacing:10px; font-family:var(--mono); font-weight:700; text-align:center; margin:10px 0; }
+  .bar { height:6px; background:var(--line-2); border-radius:3px; overflow:hidden; }
+  .bar div { height:100%; background:var(--brand); transition:width 1s linear; }
+</style></head>
+<body>
+<header><b>SPG Virtual authenticator</b><a href="/">Shop</a><a href="/login">Staff sign-in</a><a href="/security">Security panel</a><a href="/dev/inbox">Dev inbox</a></header>
+<main>
+  <div class="note">Demo only. This page stands in for the authenticator app on an analyst's phone, so the
+    presenter does not need one. It exists only when <code>SPG_DEMO_MODE</code> is on. The password is not shown
+    here: it is in the terminal, so the two factors stay on two separate channels.</div>
+  <br>
+  <div class="card" style="max-width:460px">
+    <h2>Code for <span id="who"></span></h2>
+    <div class="big" id="code">------</div>
+    <div class="bar"><div id="bar" style="width:100%"></div></div>
+    <p class="muted" style="margin-top:8px">A new code every 30 seconds. A code can be used only once.</p>
+  </div>
+  <div class="card" style="max-width:460px">
+    <h2>Use a real phone instead</h2>
+    <p class="muted">Scan this with Google Authenticator, Microsoft Authenticator or similar.</p>
+    <img id="qr" alt="Authenticator QR code" width="200" height="200">
+  </div>
+</main>
+<script>
+async function tick() {
+  const r = await fetch('/api/dev/authenticator');
+  if (!r.ok) { document.getElementById('code').textContent = 'Demo mode is off'; return; }
+  const d = await r.json();
+  document.getElementById('who').textContent = d.email;
+  document.getElementById('code').textContent = d.code;
+  document.getElementById('bar').style.width = (d.seconds_left / 30 * 100) + '%';
+  document.getElementById('qr').src = d.qr_image;
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body></html>
