@@ -521,6 +521,29 @@ refresh the tables below, and run the tests.
 
 <!-- BCE:END -->
 
+### Screens and the wireframes
+
+Every screen of the prototype has a wireframe in the technical documentation (section 8) and is served by the boundary class named here.
+Section 8.1 of the TD (Figure 22) draws how the screens connect.
+
+| Screen | Address (127.0.0.1:8000 unless shown) | Boundary class | TD wireframe |
+|---|---|---|---|
+| Demo shop | `/` | `api/boundary/demo_shop.py` (the merchant's own site) | Figure 23 |
+| Hosted checkout, card tab | `/checkout/{session}` | `CheckoutPage`, `CardFieldFrame` | Figure 24 |
+| Hosted checkout, PayNow QR tab | `/checkout/{session}` | `CheckoutPage` | Figure 25 |
+| Step-up verification | `/checkout/{session}` after Pay | `StepUpPage` | Figure 26 |
+| Payment outcome | `/checkout/{session}/outcome` | `OutcomePage` | Figure 27 |
+| Simulated banking app | `127.0.0.1:8002/app` | `BankingApp` | Figure 28 |
+| Sign in with MFA | `/login` | `LoginPage` | Figure 29 |
+| Fraud analyst review console | `/backoffice` | `ReviewConsole` | Figure 30 |
+| Public receipt verifier | `/verify` | `MerchantApi` | Figure 31 |
+| Security panel (demo only) | `/security` | `api/boundary/security_panel.py` | Figure 32 |
+| Virtual authenticator, dev inbox (demo only) | `/dev/authenticator`, `/dev/inbox` | `api/boundary/dev_tools.py`, `EmailGateway` | Figure 33 |
+
+The TD also holds five planned wireframes (Figures 34 to 38: customer portal, merchant dashboard, API keys and webhooks, fraud rules, admin console).
+The prototype does not have those screens yet.
+
+
 ## What each security feature is, and where it is
 
 | Feature | How | File |

@@ -91,7 +91,7 @@ class MerchantApi:
         return await run_in_threadpool(PaymentController.refund, merchant, idem, body.payment_id, body.amount_cents)
 
     def verify_receipt(self, v: VerifyIn):
-        """Check a pasted receipt and signature (the public verifier, Figure 32)."""
+        """Check a pasted receipt and signature (the public verifier, wireframe Figure 31)."""
         return IntegrityController.verify_receipt(v.receipt, v.signature)
 
     def verify_receipt_by_id(self, rid: str):
