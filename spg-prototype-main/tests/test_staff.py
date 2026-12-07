@@ -1,20 +1,22 @@
-"""Back-office sign-in (Figure 12: password, then TOTP), sessions, lockout, demo-only routes and browser headers."""
-import re
+"""Back-office sign-in (Figure 14: password, then TOTP), sessions, lockout, demo-only routes and browser headers."""
 import time
+from contextlib import closing
 
 import pyotp
 import pytest
 from fastapi.testclient import TestClient
 
 from api import app as spg
-from common import config
+from common import config, schema
+from common.crypto import b64, canonical
+from common.entity.audit_event import AuditEvent
 
 EMAIL = config.DEMO_ANALYST_EMAIL
 
 
 def browser() -> TestClient:
     """A new browser with no cookies. Also forgets earlier code use and failures so tests do not affect each other."""
-    with spg.closing(spg.db()) as c, c:
+    with closing(schema.connect()) as c, c:
         c.execute("UPDATE staff_user SET last_totp_step=0")
         c.execute("DELETE FROM login_attempt")
         c.execute("DELETE FROM staff_session")
@@ -91,7 +93,7 @@ def test_forged_pending_session_rejected():
     b = browser()
     ch = password_step(b).json()["pending_session"]
     body, sig = ch.split(".")
-    forged = spg.b64(spg.canonical({"u": EMAIL, "exp": int(time.time()) + 999, "n": "x"})) + "." + sig
+    forged = b64(canonical({"u": EMAIL, "exp": int(time.time()) + 999, "n": "x"})) + "." + sig
     assert b.post("/auth/mfa", json={"pending_session": forged, "code": code()}).status_code == 401
 
 
@@ -106,7 +108,7 @@ def test_five_failures_lock_the_account():
 def test_sessions_end_after_15_minutes_idle():
     b = browser()
     sign_in(b)
-    with spg.closing(spg.db()) as c, c:
+    with closing(schema.connect()) as c, c:
         c.execute("UPDATE staff_session SET last_seen = last_seen - 16*60")
     assert b.get("/backoffice/reviews?status=HELD").status_code == 401
 
@@ -119,7 +121,7 @@ def test_sign_out_ends_the_session():
 
 
 def test_password_is_argon2id_and_totp_secret_is_encrypted():
-    with spg.closing(spg.db()) as c:
+    with closing(schema.connect()) as c:
         u = c.execute("SELECT * FROM staff_user WHERE email=?", (EMAIL,)).fetchone()
     assert u["password_hash"].startswith("$argon2id$")
     assert config.staff_secret("analyst_totp") not in u["totp_secret"]
@@ -128,14 +130,14 @@ def test_password_is_argon2id_and_totp_secret_is_encrypted():
 
 def test_sign_in_events_use_the_names_in_figure_12():
     b = browser()
-    with spg.closing(spg.db()) as c, c:
+    with closing(schema.connect()) as c, c:
         c.execute("DELETE FROM audit_event")           # start a clean chain (another test edits an entry on purpose)
         c.execute("DELETE FROM sqlite_sequence WHERE name='audit_event'")
     password_step(b, "wrong")
     sign_in(b)
-    with spg.closing(spg.db()) as c:
+    with closing(schema.connect()) as c:
         actions = [r["action"] for r in c.execute("SELECT action FROM audit_event ORDER BY seq")]
-        assert spg.verify_chain(c)["ok"]
+        assert AuditEvent.verify_chain(c)["ok"]
     assert "login.failed" in actions and "login.success" in actions
 
 

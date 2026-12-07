@@ -1,13 +1,14 @@
-"""Simulated Acquirer and Simulated Bank (PayNow) (tech doc 7.5 and 7.6, Figures 20 and 21).
+"""Simulated Acquirer and Simulated Bank (PayNow) (Figures 12, 16 and 17).
 
 One process plays both roles the TD draws as separate boxes:
 
   Simulated Acquirer  POST /authorise   auth request {PAN, CVC, amount, nonce}
                                         -> {approved or declined, auth code, nonce} + ECDSA P-256 signature
-                      POST /status      the final result of an earlier request (Figure 14, steps 8-9)
+                      POST /status      the final result of an earlier request (Figure 16, steps 11-14)
                       POST /refund      refund up to the authorised amount
-  Simulated Bank      /app              the banking-app page: scan a PayNow QR, check CRC16/amount/expiry, confirm
-                                        -> POST /callbacks/paynow to spg-api, signed with the bank's ECDSA key
+  Simulated Bank      BankingApp        acquirer_sim/boundary/banking_app.py: /app, /app/scan, /app/pay. Scan a PayNow QR,
+                                        check CRC16/amount/expiry, confirm -> POST /callbacks/paynow to spg-api,
+                                        signed with the bank's ECDSA key
 
 It never charges a payment twice: a repeated /authorise for the same payment_ref returns the stored result.
 Cards behave as set in common/config.py TEST_CARDS. A "late" card is decided at once but answered after the
@@ -17,43 +18,31 @@ Only SPG's services may call the internal routes (an internal token header; mutu
 """
 from __future__ import annotations
 
-import json
 import secrets
-import sqlite3
 import time
 from contextlib import closing
 
-import httpx
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from common import config, emvqr
+from acquirer_sim import ledger
+from acquirer_sim.boundary.banking_app import BankingApp
+from common import config
 from common.crypto import canonical, ecdsa_sign
 from common.headers import add_security_headers
 
 config.ensure_keys()
 SIGNING_KEY = config.private_key("acquirer_ecdsa_p256")
 INTERNAL = config.secret("internal_token").hex()
-DB = config.DATA / "acquirer.db"
 
 app = FastAPI(title="Simulated Acquirer / Simulated Bank")
 app.mount("/static", StaticFiles(directory=config.WEB), name="static")
 add_security_headers(app, "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 
-
-def db() -> sqlite3.Connection:
-    c = sqlite3.connect(DB, timeout=10)
-    c.row_factory = sqlite3.Row
-    return c
-
-
-with closing(db()) as _c:
-    _c.execute("""CREATE TABLE IF NOT EXISTS auth (
-        payment_ref TEXT PRIMARY KEY, source TEXT, amount_cents INTEGER, currency TEXT, result TEXT, reason TEXT,
-        auth_code TEXT, refunded_cents INTEGER, at REAL)""")
-    _c.commit()
+db = ledger.db
+ledger.init()
+app.include_router(BankingApp().router)   # the Simulated Bank's banking-app page and endpoints (Figure 17)
 
 
 def require_internal(token: str) -> None:
@@ -138,7 +127,7 @@ class StatusIn(BaseModel):
 
 @app.post("/status")
 def status(req: StatusIn, x_internal_token: str = Header(default="")):
-    """The final result of an earlier authorisation (Figure 14, steps 8-9). Read-only."""
+    """The final result of an earlier authorisation (Figure 16, steps 11-14). Read-only."""
     require_internal(x_internal_token)
     with closing(db()) as c:
         row = c.execute("SELECT * FROM auth WHERE payment_ref=?", (req.payment_ref,)).fetchone()
@@ -185,50 +174,6 @@ def reset(x_internal_token: str = Header(default="")):
     with closing(db()) as c, c:
         c.execute("DELETE FROM auth")
     return {"ok": True}
-
-
-# ================================================================== Simulated Bank: the banking-app page (PayNow QR)
-@app.get("/app", response_class=HTMLResponse)
-def bank_app_page():
-    return (config.WEB / "bankapp.html").read_text(encoding="utf-8")
-
-
-class ScanIn(BaseModel):
-    payload: str
-
-
-@app.post("/app/scan")
-def bank_app_scan(s: ScanIn):
-    """Figure 21 step 9: check CRC16, amount and expiry, and show the payer what they are about to pay."""
-    try:
-        qr = emvqr.parse(s.payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    if qr["expiry"] and qr["expiry"] < time.strftime("%Y%m%d"):
-        raise HTTPException(400, "This QR code has expired")
-    return qr
-
-
-@app.post("/app/pay")
-def bank_app_pay(s: ScanIn):
-    """The payer confirmed: send SPG the signed callback (Figure 21 step 10)."""
-    qr = bank_app_scan(s)
-    txn = "btx_" + secrets.token_hex(5)
-    raw = json.dumps({"ref": qr["reference"], "amount_cents": qr["amount_cents"], "bank_txn_id": txn},
-                     sort_keys=True).encode()
-    try:
-        r = httpx.post(f"{config.API_ORIGIN}/callbacks/paynow", content=raw, timeout=20,
-                       headers={"Content-Type": "application/json", "Bank-Signature": ecdsa_sign(SIGNING_KEY, raw)})
-    except httpx.HTTPError:
-        raise HTTPException(502, "Could not reach SPG")
-    if r.status_code >= 400:
-        err = r.json().get("error", {}) if r.headers.get("content-type", "").startswith("application/json") else {}
-        raise HTTPException(r.status_code, err.get("message", "SPG refused the payment"))
-    with closing(db()) as c, c:   # the bank now has the payment on record, so it can answer /status and /refund
-        c.execute("INSERT OR IGNORE INTO auth VALUES (?,?,?,?,?,?,?,0,?)",
-                  (qr["reference"].split(".")[0], "paynow", qr["amount_cents"], "SGD", "approved", None, txn,
-                   time.time()))
-    return r.json()
 
 
 @app.get("/health")

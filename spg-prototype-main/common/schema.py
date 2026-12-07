@@ -1,4 +1,4 @@
-"""spg_db tables, named after the entity relationship diagram (tech doc 6.10, Figures 15 and 16).
+"""spg_db tables, named after the entity relationship diagram (tech doc 6.10, entity relationship diagrams, Figures 18 to 20).
 
 PAYMENT, PAYMENT_EVENT, RISK_ASSESSMENT, RECEIPT, REFUND, REVIEW_CASE, WEBHOOK_DELIVERY and AUDIT_EVENT are the
 tech doc's entities. Two small tables stand in for services the prototype does not run: `email_outbox` for the

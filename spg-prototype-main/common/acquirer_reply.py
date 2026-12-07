@@ -1,4 +1,4 @@
-"""Checks a signed reply from the Simulated Acquirer before anyone acts on it (tech doc 7.5, Figure 20 steps 15-16)."""
+"""Checks a signed reply from the Simulated Acquirer before anyone acts on it (Figure 12 steps 16 to 18)."""
 from __future__ import annotations
 
 from .crypto import canonical, ecdsa_verify

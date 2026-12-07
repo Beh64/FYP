@@ -1,7 +1,7 @@
 """End to end: starts the acquirer, vault, api and worker on spare ports and runs every payment flow.
 
 The "flow fidelity" tests at the bottom compare what each payment reports, step by step, with the sequence diagrams in
-the technical documentation (common/flows.py holds the text printed on every arrow).
+the technical documentation (common/bce.py holds the spec: every arrow's number, source, target and text).
 """
 import json
 import os
@@ -20,7 +20,8 @@ import httpx
 import pyotp
 import pytest
 
-from common import flows
+import flowcheck
+from common import bce
 
 ROOT = Path(__file__).resolve().parent.parent
 PORTS = {"SPG_API_PORT": 18000, "SPG_VAULT_PORT": 18001, "SPG_ACQUIRER_PORT": 18002}
@@ -130,6 +131,11 @@ def status(pid):
 
 def steps(pid, fig):
     return sorted(t["step"] for t in status(pid)["trace"] if t["fig"] == fig)
+
+
+def calls(pid, fig):
+    """The recorded steps that are calls (a return arrow is recorded only if the spec marks it seen)."""
+    return [n for n in steps(pid, fig) if bce.FIGURES[fig][n - 1].kind != "return"]
 
 
 def inbox():
@@ -312,7 +318,7 @@ def test_a_card_token_cannot_pay_for_two_payments(stack):
     assert status(b)["decline_reason"] == "card_token_invalid"
 
 
-# =================================================================== UNKNOWN and reconciliation (Figure 14)
+# =================================================================== UNKNOWN and reconciliation (Figure 16)
 def test_no_reply_in_time_is_unknown_then_reconciled_and_never_resubmitted(stack):
     pid, st = new_payment(stack, 1290)
     d = pay_card(pid, st, pan=LATE_APPROVED).json()
@@ -321,7 +327,7 @@ def test_no_reply_in_time_is_unknown_then_reconciled_and_never_resubmitted(stack
     final = wait_for(lambda: status(pid)["state"] != "UNKNOWN" and status(pid), what="reconciliation")
     assert final["state"] == "SUCCEEDED" and final["receipt"] and final["auth_code"]
     assert len(acquirer_auths(stack, pid)) == 1                         # the payment was authorised once, never again
-    assert [8, 9, 10] == [s for s in steps(pid, 14) if s >= 8]
+    assert [10, 11, 12, 15, 16, 17] == [s for s in calls(pid, 16) if s >= 10]
 
 
 def test_reconciliation_can_also_find_a_decline(stack):
@@ -331,7 +337,7 @@ def test_reconciliation_can_also_find_a_decline(stack):
     assert final["state"] == "FAILED" and final["decline_reason"] == "do_not_honour"
 
 
-# =================================================================== PayNow (Figure 21)
+# =================================================================== PayNow (Figure 17)
 def paynow(env, pid, st):
     r = httpx.post(f"{API}/checkout/{pid}/paynow", json={"session_token": st})
     assert r.status_code == 200, r.text
@@ -394,94 +400,149 @@ def test_integrity_checksums_and_audit_chain_intact(stack):
 
 
 # =================================================================== flow fidelity: the sequence diagrams, step by step
-def expected_text(fig, step, **values):
-    return flows.text(fig, step, **values) if values else flows.FLOWS[fig][step]
+# For each figure, a real run must have recorded exactly the arrows common/bce.py marks as seen, in order, each with the
+# text "SRC -> DST: text" (placeholders such as {score} filled in). `guards` names the alternatives the run took.
+def rows_of(pid):
+    return status(pid)["trace"]
 
 
-def check_text(pid, placeholders=None):
-    """Every recorded step carries exactly the label printed on that arrow of the TD."""
-    for t in status(pid)["trace"]:
-        if t["fig"] is None:
-            continue
-        values = (placeholders or {}).get((t["fig"], t["step"]), {})
-        assert t["text"] == expected_text(t["fig"], t["step"], **values), t
+def assert_figure(pid, fig, guards=(), skip=(), at_least=0, only=None, **values):
+    got = flowcheck.recorded_lines(rows_of(pid), fig, at_least)
+    want = flowcheck.expected_lines(fig, guards, skip, only, **values)
+    if at_least:
+        want = [w for w in want if w[0] >= at_least]
+    assert got == want, f"Figure {fig}: recorded {[g[0] for g in got]}, the spec expects {[w[0] for w in want]}\n{got}\n{want}"
 
 
-def test_figure_10_and_20_low_risk_card_payment(stack):
+def states(env, pid):
+    with sqlite3.connect(Path(env["SPG_DATA"]) / "spg.db") as c:
+        return [r[0] for r in c.execute("SELECT to_state FROM payment_event WHERE payment_id=? ORDER BY id", (pid,))]
+
+
+def test_figure_10_create_a_payment_session_and_open_the_checkout(stack):
+    pid, st = new_payment(stack, 1290)
+    assert_figure(pid, 10)
+    assert calls(pid, 10) == [1, 2, 3, 5, 6, 7, 10, 11, 12]
+
+
+def test_figure_11_enter_card_details_and_tokenise_the_card(stack):
+    pid, st = new_payment(stack, 1290)
+    pay_card(pid, st)                                           # the vault's arrows are added once the payment exists
+    assert_figure(pid, 11)
+    assert calls(pid, 11) == [1, 2, 3, 4, 5]                    # step 7 (postMessage to the page) is not recorded
+
+
+def test_figure_12_confirm_score_authorise_and_issue_the_receipt(stack):
     pid, st = new_payment(stack, 1290)
     pay_card(pid, st)
-    wait_for(lambda: 21 in steps(pid, 10), what="the merchant's 200 OK (Figure 10 step 21)")
-    # step 4 is the merchant redirecting the browser, which SPG cannot see
-    assert steps(pid, 10) == [s for s in range(1, 22) if s != 4]
-    assert steps(pid, 20) == list(range(1, 22))
-    assert steps(pid, 14) == [1, 2, 3, 4, 5, 6]
-    check_text(pid, {(10, 12): {"score": 15, "band": "Allow"}})
-    assert status(pid)["risk"]["score"] == 15
-    assert [t["text"] for t in status(pid)["trace"] if (t["fig"], t["step"]) == (10, 12)] == ["score 15 (Allow) + reasons"]
+    assert httpx.get(f"{API}/checkout/{pid}/outcome").status_code == 200       # the browser opens the outcome page (25)
+    risk = status(pid)["risk"]                                                  # and polls its status (26)
+    assert_figure(pid, 12, **flowcheck.score_values(risk))
+    assert risk["score"] == 15
+    assert calls(pid, 12) == [1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 18, 20, 21, 22, 23, 25, 26]
     # the sequence of states is the one drawn: CREATED -> PROCESSING -> SUCCEEDED
-    with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
-        assert [r[0] for r in c.execute("SELECT to_state FROM payment_event WHERE payment_id=? ORDER BY id", (pid,))] == \
-            ["CREATED", "PROCESSING", "SUCCEEDED"]
+    assert states(stack, pid) == ["CREATED", "PROCESSING", "SUCCEEDED"]
+    assert [t["text"] for t in status(pid)["trace"] if (t["fig"], t["step"]) == (12, 7)] == \
+        ["PaymentController -> FraudController: score(amount, card history)"]
 
 
-def test_figure_11_stepup_verification_success_and_failure(stack):
+def test_figure_13_step_up_verification_success_and_failure(stack):
     pid, st = new_payment(stack, 14900)
     pay_card(pid, st)
     httpx.post(f"{API}/checkout/{pid}/verify", timeout=30, json={"session_token": st, "code": emailed_code()})
-    assert steps(pid, 11) == [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14]
-    score = status(pid)["risk"]["score"]
-    check_text(pid, {(10, 12): {"score": score, "band": "Step-up"}, (11, 3): {"score": score}})
-    assert [t["text"] for t in status(pid)["trace"] if (t["fig"], t["step"]) == (11, 3)] == [f"score {score} + reasons"]
-    with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
-        assert [r[0] for r in c.execute("SELECT to_state FROM payment_event WHERE payment_id=? ORDER BY id", (pid,))] == \
-            ["CREATED", "REQUIRES_ACTION", "PROCESSING", "SUCCEEDED"]
-    # the failure branch: [3 failures or timeout] -> failed -> state BLOCKED, add to review queue -> could not be verified
+    risk = status(pid)["risk"]
+    # success branch: the code is right, so step 19 (PROCESSING) and not steps 22 and 23 (BLOCKED, review case)
+    assert_figure(pid, 13, guards=("[code correct]",), skip=(22, 23), **flowcheck.score_values(risk))
+    assert calls(pid, 13) == [1, 2, 3, 5, 6, 7, 8, 13, 14, 15, 16, 17, 19]
+    assert flowcheck.score_values(risk)["band"] == "Step-up"
+    assert states(stack, pid) == ["CREATED", "REQUIRES_ACTION", "PROCESSING", "SUCCEEDED"]
+    assert [n for n in calls(pid, 12) if 11 <= n <= 23] == [11, 12, 13, 14, 15, 18, 20, 21, 22, 23]   # "authorise as Figure 12" (the note on Figure 13 step 20)
+    # failure branch: three wrong codes: step 19 is not taken, steps 22 and 23 are
     bad, sb = new_payment(stack, 14900)
     pay_card(bad, sb, email="b@example.com")
     wrong = "000001" if emailed_code("b@example.com") != "000001" else "000002"
     for _ in range(3):
         httpx.post(f"{API}/checkout/{bad}/verify", json={"session_token": sb, "code": wrong})
-    assert steps(bad, 11) == [1, 2, 3, 4, 5, 8, 9, 10, 11, 15, 16, 17]
-    assert [t["text"] for t in status(bad)["trace"] if (t["fig"], t["step"]) == (11, 17)] == ["payment could not be verified"]
+    assert_figure(bad, 13, guards=("[3 wrong codes, or 5 minutes passed]",), skip=(19,), **flowcheck.score_values(status(bad)["risk"]))
+    assert calls(bad, 13) == [1, 2, 3, 5, 6, 7, 8, 13, 14, 15, 16, 17, 22, 23]
+    assert states(stack, bad) == ["CREATED", "REQUIRES_ACTION", "BLOCKED"]
 
 
-def test_figure_13_analyst_approves_a_held_payment(stack, analyst):
+def test_figure_14_sign_in_with_mfa_failure_and_success(stack):
+    keys = Path(stack["SPG_KEYS"])
+    password = (keys / "analyst_password.txt").read_text().strip()
+    totp = pyotp.TOTP((keys / "analyst_totp.txt").read_text().strip())
+    email = "analyst@spg.example"
+
+    def login_rows():
+        with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
+            return sorted((r[0], r[1]) for r in c.execute("SELECT step, line FROM trace WHERE payment_id=? AND fig=14", (f"login:{email}",)))
+
+    with httpx.Client(timeout=30) as client:
+        # a wrong password: the [password wrong] branch (steps 1 to 6; the generic error, step 7, is not recorded)
+        assert client.post(API + "/auth/login", json={"email": email, "password": "wrong"}).status_code == 401
+        assert login_rows() == flowcheck.expected_lines(14, guards=("[password wrong]",), only=(1, 2, 3, 4, 5, 6, 7))
+        assert [n for n, _ in login_rows() if bce.FIGURES[14][n - 1].kind != "return"] == [1, 2, 3, 4, 5, 6]
+        # the right password and a right code: the [password correct] branch, in full
+        assert httpx.post(API + "/api/demo/reset").status_code == 200
+        r = client.post(API + "/auth/login", json={"email": email, "password": password})
+        assert r.status_code == 200
+        # the next 30-second step: one a signed-in analyst has not used yet (a code works once)
+        r = client.post(API + "/auth/mfa", json={"pending_session": r.json()["pending_session"], "code": totp.at(time.time() + 30)})
+        assert r.status_code == 200, r.text
+        assert login_rows() == flowcheck.expected_lines(14, guards=("[password correct]",), skip=(6,))   # 6 is the failure
+        assert [n for n, _ in login_rows() if bce.FIGURES[14][n - 1].kind != "return"] == [1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 14]
+
+
+def test_figure_15_analyst_approves_a_held_payment(stack, analyst):
     pid, st = new_payment(stack, 34900)
     pay_card(pid, st)
     rid = analyst.get(API + "/backoffice/reviews?status=HELD").json()[0]["id"]
     analyst.post(f"{API}/backoffice/reviews/{rid}/decision", json={"decision": "APPROVE", "reason": "confirmed"})
-    assert steps(pid, 13) == list(range(1, 16))
-    assert steps(pid, 20) == [s for s in range(1, 22) if s != 10]       # step 10 ("fraud score Allow") is the allow path only
-    check_text(pid, {(10, 12): {"score": status(pid)["risk"]["score"], "band": "Hold"}})
+    assert_figure(pid, 15, guards=("[decision is APPROVE]",))
+    assert calls(pid, 15) == [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15]
+    assert [n for n in calls(pid, 12) if 11 <= n <= 23] == [11, 12, 13, 14, 15, 18, 20, 21, 22, 23]   # "authorise as Figure 12" (the note on Figure 15 step 16)
+    assert 10 not in steps(pid, 12)                              # PROCESSING came from step 15 here, not from the allow path
+    assert states(stack, pid) == ["CREATED", "HELD", "PROCESSING", "SUCCEEDED"]
     with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
-        assert [r[0] for r in c.execute("SELECT to_state FROM payment_event WHERE payment_id=? ORDER BY id", (pid,))] == \
-            ["CREATED", "HELD", "PROCESSING", "SUCCEEDED"]
         actions = [r[0] for r in c.execute("SELECT action FROM audit_event ORDER BY seq")]
     assert actions.index("review.approve") < actions.index("payment.processing")   # decision is logged before authorisation
 
 
-def test_figure_14_webhook_delivery_with_retries_and_reconciliation(stack):
+def test_figure_16_webhook_delivery_and_unknown_reconciliation(stack):
     pid, st = new_payment(stack, 1290)
     pay_card(pid, st)
-    wait_for(lambda: 6 in steps(pid, 14), what="delivery")
-    assert steps(pid, 14) == [1, 2, 3, 4, 5, 6]
-    check_text(pid, {(10, 12): {"score": 15, "band": "Allow"}})
+    wait_for(lambda: 8 in steps(pid, 16), what="delivery")
+    # the webhook branch: the merchant answers 200, so step 8 (mark_delivered) and not step 9 (retry); no reconciliation
+    assert_figure(pid, 16, guards=("[spg-worker finds a pending webhook]", "[merchant answers 200]"), only=(1, 2, 3, 4, 5, 6, 7, 8, 9))
+    assert calls(pid, 16) == [1, 2, 3, 4, 5, 8]
     with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
         row = c.execute("SELECT state, attempts, event_type FROM webhook_delivery WHERE payment_id=?", (pid,)).fetchone()
     assert row == ("delivered", 1, "payment.succeeded")
+    # the reconciliation branch: an UNKNOWN payment is looked up by spg-worker and settled by spg-api
+    late, sl = new_payment(stack, 1290)
+    pay_card(late, sl, pan=LATE_APPROVED, email="late@example.com")
+    wait_for(lambda: status(late)["state"] == "SUCCEEDED", what="reconciliation")
+    assert_figure(late, 16, guards=("[reconcile: a payment is UNKNOWN for more than 1 min]",), at_least=10)
+    assert [s for s in calls(late, 16) if s >= 10] == [10, 11, 12, 15, 16, 17]
 
 
-def test_figure_21_paynow_qr_payment_with_signed_bank_callback(stack):
+def test_figure_17_paynow_qr_payment_with_signed_bank_callback(stack):
     pid, st = new_payment(stack, 1290)
     qr = paynow(stack, pid, st)
     httpx.post(ACQUIRER + "/app/pay", timeout=30, json={"payload": qr["qr_payload"]})
-    status(pid)                                                         # the browser polls status: step 13
-    wait_for(lambda: 15 in steps(pid, 21), what="the signed webhook (step 15)")
-    assert steps(pid, 21) == list(range(1, 16))
-    check_text(pid)
-    with sqlite3.connect(Path(stack["SPG_DATA"]) / "spg.db") as c:
-        assert [r[0] for r in c.execute("SELECT to_state FROM payment_event WHERE payment_id=? ORDER BY id", (pid,))] == \
-            ["CREATED", "PROCESSING", "SUCCEEDED"]
+    status(pid)                                                         # the browser polls status: step 23
+    s = status(pid)
+    assert_figure(pid, 17, **flowcheck.score_values(s["risk"]))
+    assert calls(pid, 17) == [1, 2, 3, 4, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23]
+    wait_for(lambda: 8 in steps(pid, 16), what="the signed webhook (Figure 16 step 8)")
+    assert states(stack, pid) == ["CREATED", "PROCESSING", "SUCCEEDED"]
+
+
+def test_the_status_page_names_every_figure_from_the_spec(stack):
+    pid, _ = new_payment(stack, 1290)
+    assert status(pid)["figures"] == {str(k): v for k, v in bce.TITLES.items()}
+    assert sorted(bce.FIGURES) == list(range(10, 18))
 
 
 def test_the_audit_chain_records_each_state_change_in_order(stack):

@@ -1,4 +1,4 @@
-"""Key Manager: makes data keys and wraps/unwraps them with the master key (tech doc 6.11.2, Figure 20).
+"""Key Manager: makes data keys and wraps/unwraps them with the master key (tech doc 6.11.2, Figures 11 and 12).
 
     newDataKey()            -> a random 256-bit DEK and that DEK wrapped by the KEK (AES key wrap, RFC 3394)
     unwrap(wrapped, version) -> the DEK again, using the KEK of that version
