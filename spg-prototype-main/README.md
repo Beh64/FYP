@@ -57,6 +57,14 @@ python3 -m venv .venv
 .venv/bin/python run.py
 ```
 
+**Common mac fix**
+```brew install python@3.12
+rm -rf .venv
+/opt/homebrew/bin/python3.12 -m venv .venv    # on an Intel Mac: /usr/local/bin/python3.12
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python run.py
+```
+
 The first two lines are only needed once. Next time, just `cd` into the folder and run the last line.
 
 Then open http://127.0.0.1:8000 in your browser. Press Ctrl+C in the terminal to stop.
