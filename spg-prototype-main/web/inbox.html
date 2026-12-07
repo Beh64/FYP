@@ -1,0 +1,31 @@
+<!-- Boundary: dev_tools (api/boundary/dev_tools.py) -->
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SPG dev inbox</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><b>SPG Dev inbox</b><a href="/">Shop</a><a href="/backoffice">Back office</a><a href="/security">Security panel</a><a href="/dev/authenticator">Virtual authenticator</a></header>
+<main>
+  <div class="note">Demo only. This is the development mail catcher (the TD uses Mailpit): every email SPG sends lands here
+    instead of a real mailbox. Step-up codes arrive immediately; receipts are sent by <b>spg-worker</b>, so they appear a
+    moment later. It exists only when <code>SPG_DEMO_MODE</code> is on.</div>
+  <br>
+  <div class="card">
+    <h2>Emails</h2>
+    <table><thead><tr><th>To</th><th>Subject</th><th>Message</th><th>Sent</th></tr></thead><tbody id="mail"></tbody></table>
+  </div>
+</main>
+<script>
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+async function load() {
+  const r = await fetch('/api/dev/inbox');
+  if (!r.ok) { document.getElementById('mail').innerHTML = '<tr><td colspan="4" class="muted">Demo mode is off</td></tr>'; return; }
+  const rows = await r.json();
+  document.getElementById('mail').innerHTML = rows.map(m => `<tr><td>${esc(m.to_addr)}</td><td>${esc(m.subject)}</td>
+    <td>${esc(m.body).replace(/(\b\d{6}\b)/, '<b style="font-size:18px;letter-spacing:3px">$1</b>')}</td>
+    <td class="muted">${m.sent_at ? new Date(m.sent_at * 1000).toLocaleTimeString() : 'queued'}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No email yet</td></tr>';
+}
+load(); setInterval(load, 2000);
+</script>
+</body></html>

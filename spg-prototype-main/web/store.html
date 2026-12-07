@@ -1,9 +1,10 @@
+<!-- Boundary: demo_shop (api/boundary/demo_shop.py) -->
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Demo Coffee Store</title>
 <link rel="icon" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/style.css"></head>
 <body>
-<header><b>Demo Coffee Store</b><a href="/" aria-current="page">Shop</a><a href="/analyst">Fraud analyst</a><a href="/security">Security panel</a><a href="/verify">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
+<header><b>Demo Coffee Store</b><a href="/" aria-current="page">Shop</a><a href="/backoffice">Back office</a><a href="/security">Security panel</a><a href="/verify">Verify a receipt</a><a class="bankLink" href="http://127.0.0.1:8002/app" target="_blank">Bank app</a><a href="/docs">API docs</a></header>
 <main>
   <div class="card hero">
     <h1>Demo Coffee Store</h1>
@@ -27,7 +28,7 @@
   </div>
   <div class="card">
     <h2>Webhooks received by the shop</h2>
-    <p class="muted">SPG signs each event with Ed25519; the shop checks the signature with SPG's public key before trusting it.</p>
+    <p class="muted">spg-worker signs each event with HMAC-SHA256 (timestamp + body) using the shop's webhook secret; the shop recomputes it before trusting the event.</p>
     <table><thead><tr><th>Event</th><th>Payment</th><th>Status</th><th>Signature</th></tr></thead><tbody id="hooks"></tbody></table>
   </div>
 </main>
@@ -40,7 +41,7 @@ async function buy(amount, btn) {
   const r = await fetch('/demo/buy', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                       body: JSON.stringify({amount_cents: amount})});
   const d = await r.json();
-  if (!r.ok) { const m = document.getElementById('msg'); m.textContent = d.detail; m.classList.add('show'); btn.disabled = false; return; }
+  if (!r.ok) { const m = document.getElementById('msg'); m.textContent = d.error.message; m.classList.add('show'); btn.disabled = false; return; }
   location.href = d.checkout_url;
 }
 
@@ -50,24 +51,24 @@ async function refund(id, maxCents) {
   const r = await fetch('/demo/refund', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({payment_id: id, amount_cents: Math.round(parseFloat(v) * 100)})});
   const d = await r.json();
-  if (!r.ok) alert(d.detail || 'Refund failed');
+  if (!r.ok) alert((d.error && d.error.message) || 'Refund failed');
   load();
 }
 
-const badge = {settled: 'ok', refunded: 'warn', held: 'warn', requires_action: 'warn', declined: 'bad', blocked: 'bad', expired: 'bad'};
+const badge = {SUCCEEDED: 'ok', REFUNDED: 'warn', HELD: 'warn', REQUIRES_ACTION: 'warn', UNKNOWN: 'warn', PROCESSING: 'warn',
+               FAILED: 'bad', BLOCKED: 'bad', EXPIRED: 'bad'};
 async function load() {
   const d = await (await fetch('/demo/orders')).json();
-  document.getElementById('balance').textContent = d.merchant_balance_cents == null ? '' :
-      'Merchant account balance: ' + money(d.merchant_balance_cents);
+  document.getElementById('balance').textContent = 'Paid to the shop (net of refunds): ' + money(d.paid_total_cents);
   document.getElementById('orders').innerHTML = d.orders.map(o => {
     const left = o.amount_cents - o.refunded_cents;
-    return `<tr><td><a href="/result/${esc(o.payment_id)}">${esc(o.order_ref)}</a></td><td>${money(o.amount_cents)}</td>
-      <td>${esc(o.card || (o.method === 'paynow_qr' ? 'PayNow' : '-'))}</td>
-      <td><span class="badge ${badge[o.status] || ''}">${esc(o.status)}</span></td><td>${o.refunded_cents ? money(o.refunded_cents) : ''}</td>
-      <td>${o.status === 'settled' && left > 0 ? `<button class="secondary" onclick="refund('${esc(o.payment_id)}', ${left})">Refund</button>` : ''}</td></tr>`;
+    return `<tr><td><a href="/checkout/${esc(o.id)}/outcome">${esc(o.order_ref)}</a></td><td>${money(o.amount_cents)}</td>
+      <td>${esc(o.card || (o.method === 'paynow' ? 'PayNow' : '-'))}</td>
+      <td><span class="badge ${badge[o.state] || ''}">${esc(o.state)}</span></td><td>${o.refunded_cents ? money(o.refunded_cents) : ''}</td>
+      <td>${o.state === 'SUCCEEDED' && left > 0 ? `<button class="secondary" onclick="refund('${esc(o.id)}', ${left})">Refund</button>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">No orders yet</td></tr>';
   document.getElementById('hooks').innerHTML = d.webhooks.map(w =>
-    `<tr><td>${esc(w.type)}</td><td class="mono">${esc(w.payment_id)}</td><td>${esc(w.status)}</td>
+    `<tr><td>${esc(w.type)}</td><td class="mono">${esc(w.payment_id)}</td><td>${esc(w.state)}</td>
      <td><span class="badge ${w.verified ? 'ok' : 'bad'}">${w.verified ? 'verified' : 'INVALID'}</span></td></tr>`).join('')
     || '<tr><td colspan="4" class="muted">None yet</td></tr>';
 }

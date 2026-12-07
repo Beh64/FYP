@@ -1,4 +1,4 @@
-"""SGQR / EMVCo Merchant-Presented QR payload for PayNow (tech doc 8.4.3).
+"""SGQR / EMVCo Merchant-Presented QR payload for PayNow (Figure 17).
 
 The payload is a list of tag-length-value fields ending in tag 63, a CRC-16
 checksum over everything before it, so a damaged or edited payload is caught.

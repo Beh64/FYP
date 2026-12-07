@@ -109,6 +109,7 @@ ol.trace { list-style:none; counter-reset:t; padding:0; margin:0; }
 ol.trace li { counter-increment:t; position:relative; padding:7px 0 7px 40px; color:var(--ink-2); font-size:14px; }
 ol.trace li::before { content:counter(t); position:absolute; left:0; top:6px; width:26px; height:26px; border-radius:50%;
   background:var(--brand-soft); color:var(--brand); font-size:12px; font-weight:700; display:grid; place-items:center; }
+ol.trace li[data-n]::before { content:attr(data-n); }   /* show the TD's own step number */
 ol.trace li:not(:last-child)::after { content:""; position:absolute; left:12.5px; top:34px; bottom:-6px; width:1px; background:var(--line); }
 
 /* ---------- checkout */

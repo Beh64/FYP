@@ -1,0 +1,51 @@
+ID,Suggested epic,User story,Suggested sprint
+C1,User Authentication,"As a customer, I want to register an account with my email and a strong password, so that I can manage my payments securely.","Session 2, Sprint 1"
+C2,User Authentication,"As a customer, I want to set up multi-factor authentication (e.g. passkey), so that my account is protected even if my password is stolen.","Session 2, Sprint 1"
+C3,User Authentication,"As a customer, I want to sign in with my password and a second factor, so that only I can access my account.","Session 2, Sprint 1"
+C4,User Authentication,"As a customer, I want to reset my password through a secure, verified process, so that I can recover access without risk of account takeover.","Session 2, Sprint 1"
+C5,Encryption and Data Security,"As a customer, I want to pay on a secure, clearly branded checkout page where my card details are never shown to the merchant, so that my sensitive data is protected.",Sprint 2
+C6,Fraud Detection and Prevention,"As a customer, I want a fast checkout with no extra steps when my payment is clearly low risk, so that I am not slowed down unnecessarily.",Sprint 2
+C7,Fraud Detection and Prevention,"As a customer, I want to complete a step-up verification only when my payment looks risky, so that security scales with the actual risk.",Sprint 3
+C8,User Interface,"As a customer, I want a clear outcome and a plain-language explanation when a payment is approved, declined or held, so that I always know what happened and what to do next.",Sprint 3
+C9,Transaction Integrity,"As a customer, I want to receive a digitally signed receipt and view my past transactions, so that I have verifiable proof and a record of my payments.",Sprint 4
+C10,User Authentication,"As a customer, I want to review my active sessions and have my session time out after inactivity, so that my account is not left open on a shared device.","Session 2, Sprint 1"
+G1,User Interface,"As a guest, I want to pay for a purchase without creating an account, so that I can check out quickly as a one-time buyer.",Sprint 2
+G2,Encryption and Data Security,"As a guest, I want the same secure checkout and encryption as a registered customer, so that my card data is equally protected.",Sprint 2
+G3,Encryption and Data Security,"As a guest, I want my card details entered in a protected field and never shown to the merchant, so that my sensitive data is not exposed.",Sprint 2
+G4,Fraud Detection and Prevention,"As a guest, I want to complete step-up verification if my payment is flagged as risky, so that a genuine payment can still go through.",Sprint 3
+G5,User Interface,"As a guest, I want a clear outcome message when my payment is approved, declined or held, so that I understand the result.",Sprint 3
+G6,Transaction Integrity,"As a guest, I want to receive a verifiable receipt by email, so that I have proof of payment even without an account.",Sprint 4
+G7,User Interface,"As a guest, I want to enter my email so my receipt and any updates can reach me, so that I stay informed about my purchase.",Sprint 4
+G8,User Authentication,"As a guest, I want the option to create an account after paying, so that I can save my details for next time if I choose to.","Session 2, Sprint 3"
+G9,Encryption and Data Security,"As a guest, I want assurance that my data is handled under data-protection rules, so that my privacy is respected even as a one-time payer.","Session 2, Sprint 4"
+G10,User Interface,"As a guest, I want a simple way to see refund or dispute options for my purchase, so that I can resolve problems without an account.","Session 2, Sprint 4"
+M1,User Authentication,"As a merchant, I want to apply for a merchant account and complete onboarding, so that only verified businesses can accept payments through SPG.","Session 2, Sprint 2"
+M2,User Authentication,"As a merchant, I want to sign in securely with multi-factor authentication, so that only authorised staff can access my account.","Session 2, Sprint 1"
+M3,Transaction Integrity,"As a merchant, I want to generate, rotate and revoke API keys, so that I can connect my store securely and protect it if a key is compromised.","Session 2, Sprint 2"
+M4,Integration and Testing,"As a merchant, I want to integrate a hosted checkout through a documented API, so that I can accept card payments without handling card data myself.",Sprint 2
+M5,Transaction Integrity,"As a merchant, I want to send a signed payment request with the order amount, so that the gateway can confirm the request is genuine and unaltered.",Sprint 2
+M6,User Interface,"As a merchant, I want to view, search and filter all my transactions and their outcomes on a dashboard, so that I can track payments, refunds and declines.","Session 2, Sprint 2"
+M7,Fraud Detection and Prevention,"As a merchant, I want a clear, recorded reason for every fraud decision on my transactions, so that I understand why a payment was allowed, held or blocked.",Sprint 4
+M8,Fraud Detection and Prevention,"As a merchant, I want to configure and safely test my own fraud rules and risk thresholds, so that screening fits my business without blocking genuine customers.","Session 2, Sprint 3"
+M9,Transaction Integrity,"As a merchant, I want to issue full or partial refunds and receive signed webhooks on final outcomes, so that I can resolve requests and keep order status accurate.",Sprint 4
+M10,User Authentication,"As a merchant, I want to assign roles to my team and view my security posture on a dashboard, so that staff have appropriate access and I can tell my account is well protected.","Session 2, Sprint 3"
+F1,User Authentication,"As a fraud analyst, I want to sign in with multi-factor authentication, so that access to sensitive review tools is restricted to authorised staff.",Sprint 3
+F2,Fraud Detection and Prevention,"As a fraud analyst, I want to see a queue of payments held for review, so that I can focus on the transactions that need a decision.",Sprint 3
+F3,Fraud Detection and Prevention,"As a fraud analyst, I want the queue prioritised by risk score or value, so that I handle the most important cases first.",Sprint 4
+F4,Fraud Detection and Prevention,"As a fraud analyst, I want to see the risk score and the specific reasons behind it for each held payment, so that I can make an informed decision.",Sprint 3
+F5,Fraud Detection and Prevention,"As a fraud analyst, I want to view the related transaction details and history, so that I have the full context before deciding.",Sprint 4
+F6,Fraud Detection and Prevention,"As a fraud analyst, I want to approve or reject a held payment, so that genuine customers are not blocked and fraud is stopped.",Sprint 3
+F7,Fraud Detection and Prevention,"As a fraud analyst, I want to add a note explaining my decision, so that the reasoning is recorded for accountability and future reference.",Sprint 3
+F8,Transaction Integrity,"As a fraud analyst, I want every review decision written to a tamper-evident audit log, so that there is an accountable trail of who decided what and when.",Sprint 3
+F9,Fraud Detection and Prevention,"As a fraud analyst, I want to review how existing fraud rules are performing, so that I can identify rules that block too much or too little.","Session 2, Sprint 3"
+F10,Fraud Detection and Prevention,"As a fraud analyst, I want to propose or adjust fraud rules and flag patterns for monitoring, so that screening keeps pace with new fraud.","Session 2, Sprint 3"
+A1,User Authentication,"As an administrator, I want to sign in with multi-factor authentication to a restricted admin console, so that platform-wide controls are protected.","Session 2, Sprint 2"
+A2,User Authentication,"As an administrator, I want to create, suspend and manage user accounts, so that access reflects who should be using the system.","Session 2, Sprint 2"
+A3,User Authentication,"As an administrator, I want to assign and change roles, so that each user has only the permissions appropriate to their role.","Session 2, Sprint 2"
+A4,User Authentication,"As an administrator, I want to review and approve merchant onboarding, so that only verified merchants can process payments.","Session 2, Sprint 2"
+A5,User Authentication,"As an administrator, I want to suspend a merchant or user account if misuse is detected, so that I can protect the platform.","Session 2, Sprint 2"
+A6,Transaction Integrity,"As an administrator, I want to view and verify the integrity of a tamper-evident audit log, so that I can investigate issues and prove records are unaltered.",Sprint 4
+A7,Integration and Testing,"As an administrator, I want to monitor the health, performance and security status of the system, so that I can act quickly if something goes wrong.","Session 2, Sprint 4"
+A8,Fraud Detection and Prevention,"As an administrator, I want to manage the fraud engine's default rules and thresholds, so that sensible protection applies across the whole platform.","Session 2, Sprint 3"
+A9,Encryption and Data Security,"As an administrator, I want to manage encryption keys through a key management process, so that cryptographic material is handled safely.","Session 2, Sprint 3"
+A10,Encryption and Data Security,"As an administrator, I want to configure data-retention periods and generate compliance reports, so that data is kept only as long as needed and audits are supported.","Session 2, Sprint 4"
